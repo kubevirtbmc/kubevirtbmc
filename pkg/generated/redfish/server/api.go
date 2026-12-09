@@ -42,6 +42,8 @@ type DefaultAPIRouter interface {
 	RedfishV1SystemsComputerSystemIdActionsComputerSystemResetPost(http.ResponseWriter, *http.Request)
 	RedfishV1SystemsComputerSystemIdActionsComputerSystemSetDefaultBootOrderPost(http.ResponseWriter, *http.Request)
 	RedfishV1SystemsComputerSystemIdOperatingSystemGet(http.ResponseWriter, *http.Request)
+	RedfishV1SystemsComputerSystemIdSimpleStorageGet(http.ResponseWriter, *http.Request)
+	RedfishV1SystemsComputerSystemIdSimpleStorageSimpleStorageIdGet(http.ResponseWriter, *http.Request)
 }
 
 // DefaultAPIServicer defines the api actions for the DefaultAPI service
@@ -72,4 +74,6 @@ type DefaultAPIServicer interface {
 	RedfishV1SystemsComputerSystemIdActionsComputerSystemResetPost(context.Context, string, ComputerSystemV1220ResetRequestBody) (ImplResponse, error)
 	RedfishV1SystemsComputerSystemIdActionsComputerSystemSetDefaultBootOrderPost(context.Context, string, map[string]interface{}) (ImplResponse, error)
 	RedfishV1SystemsComputerSystemIdOperatingSystemGet(context.Context, string) (ImplResponse, error)
+	RedfishV1SystemsComputerSystemIdSimpleStorageGet(context.Context, string) (ImplResponse, error)
+	RedfishV1SystemsComputerSystemIdSimpleStorageSimpleStorageIdGet(context.Context, string, string) (ImplResponse, error)
 }

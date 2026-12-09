@@ -371,6 +371,10 @@ func E2EVM(namespace string) *kubevirtv1.VirtualMachine {
 						{Name: "cdrom", VolumeSource: kubevirtv1.VolumeSource{
 							EmptyDisk: &kubevirtv1.EmptyDiskSource{Capacity: resource.MustParse("1Gi")},
 						}},
+						// No devices.disks entry for implicit-disk: KubeVirt must add it.
+						{Name: "implicit-disk", VolumeSource: kubevirtv1.VolumeSource{
+							EmptyDisk: &kubevirtv1.EmptyDiskSource{Capacity: resource.MustParse("16Mi")},
+						}},
 					},
 					Networks: []kubevirtv1.Network{
 						{Name: "default", NetworkSource: kubevirtv1.NetworkSource{Pod: &kubevirtv1.PodNetwork{}}},

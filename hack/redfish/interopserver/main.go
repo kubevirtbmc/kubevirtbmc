@@ -17,12 +17,15 @@ import (
 	"syscall"
 
 	"github.com/sirupsen/logrus"
+	corev1 "k8s.io/api/core/v1"
+	k8sresource "k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	kubevirtv1 "kubevirt.io/api/core/v1"
 	cdifake "kubevirt.io/client-go/containerizeddataimporter/fake"
 	kvfake "kubevirt.io/client-go/kubevirt/fake"
+	cdiv1 "kubevirt.io/containerized-data-importer-api/pkg/apis/core/v1beta1"
 	crfake "sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	bmcv1 "kubevirt.io/kubevirtbmc/api/bmc/v1beta1"
@@ -43,12 +46,29 @@ const (
 // VirtualMachineBMC CR.
 func newResourceManager(ctx context.Context) (*resourcemanager.VirtualMachineResourceManager, error) {
 	bootOrder := uint(1)
+	guestMemory := k8sresource.MustParse("1Gi")
+	rootDataVolume := &cdiv1.DataVolume{
+		ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: "rootdisk"},
+		Spec: cdiv1.DataVolumeSpec{
+			Storage: &cdiv1.StorageSpec{
+				Resources: corev1.VolumeResourceRequirements{
+					Requests: corev1.ResourceList{corev1.ResourceStorage: k8sresource.MustParse("10Gi")},
+				},
+			},
+		},
+	}
 	vm := &kubevirtv1.VirtualMachine{
 		ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: vmName, UID: types.UID("3f5b8c2e-7a1d-4e6b-9c0f-2a4b6d8e0f1a")},
 		Spec: kubevirtv1.VirtualMachineSpec{
+			DataVolumeTemplates: []kubevirtv1.DataVolumeTemplateSpec{{
+				ObjectMeta: rootDataVolume.ObjectMeta,
+				Spec:       rootDataVolume.Spec,
+			}},
 			Template: &kubevirtv1.VirtualMachineInstanceTemplateSpec{
 				Spec: kubevirtv1.VirtualMachineInstanceSpec{
 					Domain: kubevirtv1.DomainSpec{
+						CPU:    &kubevirtv1.CPU{Sockets: 2, Cores: 2, Threads: 2},
+						Memory: &kubevirtv1.Memory{Guest: &guestMemory},
 						Devices: kubevirtv1.Devices{
 							Disks: []kubevirtv1.Disk{{
 								Name:       "rootdisk",
@@ -57,10 +77,50 @@ func newResourceManager(ctx context.Context) (*resourcemanager.VirtualMachineRes
 							}},
 						},
 					},
+					Volumes: []kubevirtv1.Volume{{
+						Name:         "rootdisk",
+						VolumeSource: kubevirtv1.VolumeSource{DataVolume: &kubevirtv1.DataVolumeSource{Name: "rootdisk"}},
+					}},
 				},
 			},
 		},
-		Status: kubevirtv1.VirtualMachineStatus{Ready: true},
+		Status: kubevirtv1.VirtualMachineStatus{
+			Ready:           true,
+			PrintableStatus: kubevirtv1.VirtualMachineStatusRunning,
+		},
+	}
+
+	vmi := &kubevirtv1.VirtualMachineInstance{
+		ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: vmName},
+		Spec: kubevirtv1.VirtualMachineInstanceSpec{
+			Domain: kubevirtv1.DomainSpec{
+				CPU:    &kubevirtv1.CPU{Sockets: 2, Cores: 2, Threads: 2},
+				Memory: &kubevirtv1.Memory{Guest: &guestMemory},
+				Devices: kubevirtv1.Devices{
+					Disks: []kubevirtv1.Disk{{
+						Name:       "rootdisk",
+						BootOrder:  &bootOrder,
+						DiskDevice: kubevirtv1.DiskDevice{Disk: &kubevirtv1.DiskTarget{}},
+					}},
+				},
+			},
+			Volumes: []kubevirtv1.Volume{{
+				Name:         "rootdisk",
+				VolumeSource: kubevirtv1.VolumeSource{DataVolume: &kubevirtv1.DataVolumeSource{Name: "rootdisk"}},
+			}},
+		},
+		Status: kubevirtv1.VirtualMachineInstanceStatus{
+			Phase:              kubevirtv1.Running,
+			CurrentCPUTopology: &kubevirtv1.CPUTopology{Sockets: 2, Cores: 2, Threads: 2},
+			Memory:             &kubevirtv1.MemoryStatus{GuestCurrent: &guestMemory},
+			GuestOSInfo: kubevirtv1.VirtualMachineInstanceGuestOSInfo{
+				Name:          "fedora",
+				PrettyName:    "Fedora Linux 41",
+				KernelRelease: "6.11.0-0.rc5.43.fc41.x86_64",
+				KernelVersion: "#1 SMP",
+				Machine:       "x86_64",
+			},
+		},
 	}
 
 	scheme := runtime.NewScheme()
@@ -71,8 +131,8 @@ func newResourceManager(ctx context.Context) (*resourcemanager.VirtualMachineRes
 		ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: vmName},
 	}
 
-	virtClient := kvfake.NewSimpleClientset(vm)
-	cdiClient := cdifake.NewSimpleClientset()
+	virtClient := kvfake.NewSimpleClientset(vm, vmi)
+	cdiClient := cdifake.NewSimpleClientset(rootDataVolume)
 	bmcClient := crfake.NewClientBuilder().WithScheme(scheme).WithObjects(bmc).Build()
 
 	rm := resourcemanager.NewVirtualMachineResourceManager(
