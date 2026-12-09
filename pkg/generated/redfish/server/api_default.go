@@ -167,6 +167,18 @@ func (c *DefaultAPIController) Routes() Routes {
 			"/redfish/v1/Systems/{ComputerSystemId}/OperatingSystem",
 			c.RedfishV1SystemsComputerSystemIdOperatingSystemGet,
 		},
+		"RedfishV1SystemsComputerSystemIdSimpleStorageGet": Route{
+			"RedfishV1SystemsComputerSystemIdSimpleStorageGet",
+			strings.ToUpper("Get"),
+			"/redfish/v1/Systems/{ComputerSystemId}/SimpleStorage",
+			c.RedfishV1SystemsComputerSystemIdSimpleStorageGet,
+		},
+		"RedfishV1SystemsComputerSystemIdSimpleStorageSimpleStorageIdGet": Route{
+			"RedfishV1SystemsComputerSystemIdSimpleStorageSimpleStorageIdGet",
+			strings.ToUpper("Get"),
+			"/redfish/v1/Systems/{ComputerSystemId}/SimpleStorage/{SimpleStorageId}",
+			c.RedfishV1SystemsComputerSystemIdSimpleStorageSimpleStorageIdGet,
+		},
 	}
 }
 
@@ -286,6 +298,18 @@ func (c *DefaultAPIController) OrderedRoutes() []Route {
 			strings.ToUpper("Get"),
 			"/redfish/v1/Systems/{ComputerSystemId}/OperatingSystem",
 			c.RedfishV1SystemsComputerSystemIdOperatingSystemGet,
+		},
+		Route{
+			"RedfishV1SystemsComputerSystemIdSimpleStorageGet",
+			strings.ToUpper("Get"),
+			"/redfish/v1/Systems/{ComputerSystemId}/SimpleStorage",
+			c.RedfishV1SystemsComputerSystemIdSimpleStorageGet,
+		},
+		Route{
+			"RedfishV1SystemsComputerSystemIdSimpleStorageSimpleStorageIdGet",
+			strings.ToUpper("Get"),
+			"/redfish/v1/Systems/{ComputerSystemId}/SimpleStorage/{SimpleStorageId}",
+			c.RedfishV1SystemsComputerSystemIdSimpleStorageSimpleStorageIdGet,
 		},
 	}
 }
@@ -727,6 +751,47 @@ func (c *DefaultAPIController) RedfishV1SystemsComputerSystemIdOperatingSystemGe
 		return
 	}
 	result, err := c.service.RedfishV1SystemsComputerSystemIdOperatingSystemGet(r.Context(), computerSystemIdParam)
+	// If an error occurred, encode the error with the status code
+	if err != nil {
+		c.errorHandler(w, r, err, &result)
+		return
+	}
+	// If no error, encode the body and the result code
+	_ = EncodeJSONResponse(result.Body, &result.Code, result.Headers, w)
+}
+
+// RedfishV1SystemsComputerSystemIdSimpleStorageGet -
+func (c *DefaultAPIController) RedfishV1SystemsComputerSystemIdSimpleStorageGet(w http.ResponseWriter, r *http.Request) {
+	params := mux.Vars(r)
+	computerSystemIdParam := params["ComputerSystemId"]
+	if computerSystemIdParam == "" {
+		c.errorHandler(w, r, &RequiredError{"ComputerSystemId"}, nil)
+		return
+	}
+	result, err := c.service.RedfishV1SystemsComputerSystemIdSimpleStorageGet(r.Context(), computerSystemIdParam)
+	// If an error occurred, encode the error with the status code
+	if err != nil {
+		c.errorHandler(w, r, err, &result)
+		return
+	}
+	// If no error, encode the body and the result code
+	_ = EncodeJSONResponse(result.Body, &result.Code, result.Headers, w)
+}
+
+// RedfishV1SystemsComputerSystemIdSimpleStorageSimpleStorageIdGet -
+func (c *DefaultAPIController) RedfishV1SystemsComputerSystemIdSimpleStorageSimpleStorageIdGet(w http.ResponseWriter, r *http.Request) {
+	params := mux.Vars(r)
+	computerSystemIdParam := params["ComputerSystemId"]
+	if computerSystemIdParam == "" {
+		c.errorHandler(w, r, &RequiredError{"ComputerSystemId"}, nil)
+		return
+	}
+	simpleStorageIdParam := params["SimpleStorageId"]
+	if simpleStorageIdParam == "" {
+		c.errorHandler(w, r, &RequiredError{"SimpleStorageId"}, nil)
+		return
+	}
+	result, err := c.service.RedfishV1SystemsComputerSystemIdSimpleStorageSimpleStorageIdGet(r.Context(), computerSystemIdParam, simpleStorageIdParam)
 	// If an error occurred, encode the error with the status code
 	if err != nil {
 		c.errorHandler(w, r, err, &result)

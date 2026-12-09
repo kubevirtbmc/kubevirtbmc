@@ -268,6 +268,28 @@ func (h *handler) GetComputerSystem(ctx context.Context) (*server.ComputerSystem
 	return cs, nil
 }
 
+func (h *handler) GetOperatingSystem(ctx context.Context) (*server.OperatingSystemV101OperatingSystem, error) {
+	return h.rm.GetOperatingSystem(ctx)
+}
+
+func (h *handler) GetSimpleStorageCollection() *server.SimpleStorageCollectionSimpleStorageCollection {
+	return &server.SimpleStorageCollectionSimpleStorageCollection{
+		OdataContext: "/redfish/v1/$metadata#SimpleStorageCollection.SimpleStorageCollection",
+		OdataId:      "/redfish/v1/Systems/1/SimpleStorage",
+		OdataType:    "#SimpleStorageCollection.SimpleStorageCollection",
+		Description:  "Simple Storage Collection",
+		Name:         "Simple Storage Collection",
+		Members: []server.OdataV4IdRef{
+			{OdataId: "/redfish/v1/Systems/1/SimpleStorage/1"},
+		},
+		MembersodataCount: 1,
+	}
+}
+
+func (h *handler) GetSimpleStorage(ctx context.Context) (*server.SimpleStorageV131SimpleStorage, error) {
+	return h.rm.GetSimpleStorage(ctx)
+}
+
 func (h *handler) PatchComputerSystem(ctx context.Context, computerSystemPatch *server.ComputerSystemV1220ComputerSystem) error {
 	boot := computerSystemPatch.Boot
 	accesslog.Record(ctx, logrus.Fields{
