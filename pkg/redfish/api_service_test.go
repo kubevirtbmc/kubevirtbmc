@@ -2,6 +2,7 @@ package redfish
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"testing"
 
@@ -61,4 +62,133 @@ func TestComputerSystemResetPostSupportedResetTypeError(t *testing.T) {
 		context.Background(), "1", server.ComputerSystemV1220ResetRequestBody{ResetType: server.RESOURCERESETTYPE_ON})
 	require.NoError(t, err)
 	assert.Equal(t, http.StatusInternalServerError, resp.Code)
+}
+
+func TestOperatingSystemGetUsesResourceManager(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	expected := &server.OperatingSystemV101OperatingSystem{
+		OdataId:   "/redfish/v1/Systems/1/OperatingSystem",
+		OdataType: "#OperatingSystem.v1_0_1.OperatingSystem",
+		Id:        "1",
+		Name:      "Fedora Linux 41",
+	}
+	mockRM := resourcemanager.NewMockResourceManager(ctrl)
+	mockRM.EXPECT().GetOperatingSystem(gomock.Any()).Return(expected, nil)
+	svc := NewAPIService(testUsername, testPassword, mockRM)
+
+	resp, err := svc.RedfishV1SystemsComputerSystemIdOperatingSystemGet(context.Background(), "1")
+	require.NoError(t, err)
+	assert.Equal(t, http.StatusOK, resp.Code)
+	assert.Same(t, expected, resp.Body)
+}
+
+func TestOperatingSystemGetPropagatesError(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	mockRM := resourcemanager.NewMockResourceManager(ctrl)
+	mockRM.EXPECT().GetOperatingSystem(gomock.Any()).Return(nil, assert.AnError)
+	svc := NewAPIService(testUsername, testPassword, mockRM)
+
+	resp, err := svc.RedfishV1SystemsComputerSystemIdOperatingSystemGet(context.Background(), "1")
+	require.NoError(t, err)
+	assert.Equal(t, http.StatusInternalServerError, resp.Code)
+	body, ok := resp.Body.(server.RedfishError)
+	require.True(t, ok)
+	require.Len(t, body.Error.MessageExtendedInfo, 1)
+	assert.Equal(t, "Base.1.2.GeneralError", body.Error.MessageExtendedInfo[0].MessageId)
+	assert.Equal(t, "Base.1.2.GeneralError", body.Error.Code)
+	assert.Equal(t, "A general error has occurred. See ExtendedInfo for more information.", body.Error.Message)
+	assert.Equal(t, assert.AnError.Error(), body.Error.MessageExtendedInfo[0].Message)
+}
+
+func TestSimpleStorageCollection(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	mockRM := resourcemanager.NewMockResourceManager(ctrl)
+	svc := NewAPIService(testUsername, testPassword, mockRM)
+
+	resp, err := svc.RedfishV1SystemsComputerSystemIdSimpleStorageGet(context.Background(), "1")
+	require.NoError(t, err)
+	assert.Equal(t, http.StatusOK, resp.Code)
+	body, ok := resp.Body.(*server.SimpleStorageCollectionSimpleStorageCollection)
+	require.True(t, ok)
+	assert.Equal(t, "/redfish/v1/Systems/1/SimpleStorage", body.OdataId)
+	assert.Equal(t, "#SimpleStorageCollection.SimpleStorageCollection", body.OdataType)
+	assert.Equal(t, "Simple Storage Collection", body.Name)
+	assert.Equal(t, int64(1), body.MembersodataCount)
+	assert.Equal(t, []server.OdataV4IdRef{{OdataId: "/redfish/v1/Systems/1/SimpleStorage/1"}}, body.Members)
+}
+
+func TestSimpleStorageGetUsesResourceManager(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	capacity := int64(10737418240)
+	expected := &server.SimpleStorageV131SimpleStorage{
+		OdataId:   "/redfish/v1/Systems/1/SimpleStorage/1",
+		OdataType: "#SimpleStorage.v1_3_1.SimpleStorage",
+		Id:        "1",
+		Name:      "Simple Storage",
+		Devices: []server.SimpleStorageV131Device{{
+			Name:          "rootdisk",
+			CapacityBytes: &capacity,
+			Status:        server.ResourceStatus{State: server.RESOURCESTATE_ENABLED},
+		}},
+	}
+	mockRM := resourcemanager.NewMockResourceManager(ctrl)
+	mockRM.EXPECT().GetSimpleStorage(gomock.Any()).Return(expected, nil)
+	svc := NewAPIService(testUsername, testPassword, mockRM)
+
+	resp, err := svc.RedfishV1SystemsComputerSystemIdSimpleStorageSimpleStorageIdGet(context.Background(), "1", "1")
+	require.NoError(t, err)
+	assert.Equal(t, http.StatusOK, resp.Code)
+
+	data, err := json.Marshal(resp.Body)
+	require.NoError(t, err)
+	var body map[string]any
+	require.NoError(t, json.Unmarshal(data, &body))
+	assert.NotContains(t, body, "Links")
+	assert.Equal(t, "/redfish/v1/Systems/1/SimpleStorage/1", body["@odata.id"])
+	assert.Equal(t, "#SimpleStorage.v1_3_1.SimpleStorage", body["@odata.type"])
+	devices, ok := body["Devices"].([]any)
+	require.True(t, ok)
+	require.Len(t, devices, 1)
+	device, ok := devices[0].(map[string]any)
+	require.True(t, ok)
+	assert.Equal(t, "rootdisk", device["Name"])
+	assert.Equal(t, float64(10737418240), device["CapacityBytes"])
+	status, ok := device["Status"].(map[string]any)
+	require.True(t, ok)
+	assert.Equal(t, "Enabled", status["State"])
+}
+
+func TestSimpleStorageGetPropagatesError(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	mockRM := resourcemanager.NewMockResourceManager(ctrl)
+	mockRM.EXPECT().GetSimpleStorage(gomock.Any()).Return(nil, assert.AnError)
+	svc := NewAPIService(testUsername, testPassword, mockRM)
+
+	resp, err := svc.RedfishV1SystemsComputerSystemIdSimpleStorageSimpleStorageIdGet(context.Background(), "1", "1")
+	require.NoError(t, err)
+	assert.Equal(t, http.StatusInternalServerError, resp.Code)
+	body, ok := resp.Body.(server.RedfishError)
+	require.True(t, ok)
+	require.Len(t, body.Error.MessageExtendedInfo, 1)
+	assert.Equal(t, "Base.1.2.GeneralError", body.Error.MessageExtendedInfo[0].MessageId)
+	assert.Equal(t, "Base.1.2.GeneralError", body.Error.Code)
+	assert.Equal(t, "A general error has occurred. See ExtendedInfo for more information.", body.Error.Message)
+	assert.Equal(t, assert.AnError.Error(), body.Error.MessageExtendedInfo[0].Message)
+}
+
+func TestSimpleStorageGetRejectsUnknownID(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	mockRM := resourcemanager.NewMockResourceManager(ctrl)
+	svc := NewAPIService(testUsername, testPassword, mockRM)
+
+	resp, err := svc.RedfishV1SystemsComputerSystemIdSimpleStorageSimpleStorageIdGet(context.Background(), "1", "999")
+	require.NoError(t, err)
+	assert.Equal(t, http.StatusNotFound, resp.Code)
+	body, ok := resp.Body.(server.RedfishError)
+	require.True(t, ok)
+	require.Len(t, body.Error.MessageExtendedInfo, 1)
+	assert.Equal(t, "Base.1.2.GeneralError", body.Error.MessageExtendedInfo[0].MessageId)
+	assert.Equal(t, "Base.1.2.GeneralError", body.Error.Code)
+	assert.Equal(t, "A general error has occurred. See ExtendedInfo for more information.", body.Error.Message)
+	assert.Contains(t, body.Error.MessageExtendedInfo[0].Message, "999")
 }

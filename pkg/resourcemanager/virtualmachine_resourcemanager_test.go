@@ -6,6 +6,7 @@ import (
 	"crypto/rsa"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"math/big"
@@ -19,6 +20,7 @@ import (
 	logrustest "github.com/sirupsen/logrus/hooks/test"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
+	k8sresource "k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
@@ -34,6 +36,7 @@ import (
 	bmcv1 "kubevirt.io/kubevirtbmc/api/bmc/v1beta1"
 	"kubevirt.io/kubevirtbmc/pkg/accesslog"
 	"kubevirt.io/kubevirtbmc/pkg/builder"
+	"kubevirt.io/kubevirtbmc/pkg/generated/redfish/server"
 	"kubevirt.io/kubevirtbmc/pkg/util"
 )
 
@@ -83,6 +86,11 @@ func newTestBMC() *bmcv1.VirtualMachineBMC {
 	return &bmcv1.VirtualMachineBMC{
 		ObjectMeta: metav1.ObjectMeta{Namespace: testNamespace, Name: testBMCName},
 	}
+}
+
+func withPrintableStatus(vm *kubevirtv1.VirtualMachine, status kubevirtv1.VirtualMachinePrintableStatus) *kubevirtv1.VirtualMachine {
+	vm.Status.PrintableStatus = status
+	return vm
 }
 
 // newTestBMCClient builds a typed fake client with the VirtualMachineBMC
@@ -977,31 +985,459 @@ func TestVirtualMachineResourceManager_InsertMedia(t *testing.T) {
 	}
 }
 
-func TestVirtualMachineResourceManager_GetPowerStatus(t *testing.T) {
+func TestVirtualMachineResourceManager_GetComputerSystemPowerState(t *testing.T) {
 	testCases := []struct {
-		name        string
-		vm          *kubevirtv1.VirtualMachine
-		expect      bool
-		shouldError bool
+		name          string
+		printable     kubevirtv1.VirtualMachinePrintableStatus
+		ready         bool
+		runStrategy   kubevirtv1.VirtualMachineRunStrategy
+		stateChanges  []kubevirtv1.VirtualMachineStateChangeRequest
+		hasVMI        bool
+		vmiPhase      kubevirtv1.VirtualMachineInstancePhase
+		vmiConditions []kubevirtv1.VirtualMachineInstanceCondition
+		expected      server.ResourcePowerState
 	}{
+		{name: "running VM", printable: kubevirtv1.VirtualMachineStatusRunning, expected: server.RESOURCEPOWERSTATE_ON},
+		{name: "migrating VM remains on", printable: kubevirtv1.VirtualMachineStatusMigrating, expected: server.RESOURCEPOWERSTATE_ON},
+		{name: "stopped VM overrides stale ready status", printable: kubevirtv1.VirtualMachineStatusStopped, ready: true, expected: server.RESOURCEPOWERSTATE_OFF},
+		{name: "paused VM", printable: kubevirtv1.VirtualMachineStatusPaused, expected: server.RESOURCEPOWERSTATE_PAUSED},
+		{name: "starting VM", printable: kubevirtv1.VirtualMachineStatusStarting, expected: server.RESOURCEPOWERSTATE_POWERING_ON},
+		{name: "provisioning VM with start intent", printable: kubevirtv1.VirtualMachineStatusProvisioning, runStrategy: kubevirtv1.RunStrategyAlways, expected: server.RESOURCEPOWERSTATE_POWERING_ON},
+		{name: "provisioning halted VM is off", printable: kubevirtv1.VirtualMachineStatusProvisioning, runStrategy: kubevirtv1.RunStrategyHalted, expected: server.RESOURCEPOWERSTATE_OFF},
 		{
-			name:        "Virtual machine is ready",
-			vm:          builder.NewVirtualMachineBuilder(testNamespace, testVMName).Ready(true).Build(),
-			expect:      true,
-			shouldError: false,
+			name: "provisioning VM with pending start request", printable: kubevirtv1.VirtualMachineStatusProvisioning,
+			runStrategy: kubevirtv1.RunStrategyHalted,
+			stateChanges: []kubevirtv1.VirtualMachineStateChangeRequest{{
+				Action: kubevirtv1.StartRequest,
+			}},
+			expected: server.RESOURCEPOWERSTATE_POWERING_ON,
+		},
+		{name: "VM waiting for volume binding", printable: kubevirtv1.VirtualMachineStatusWaitingForVolumeBinding, expected: server.RESOURCEPOWERSTATE_POWERING_ON},
+		{
+			name: "provisioning Once VM before first automatic start", printable: kubevirtv1.VirtualMachineStatusProvisioning,
+			runStrategy: kubevirtv1.RunStrategyOnce, expected: server.RESOURCEPOWERSTATE_POWERING_ON,
 		},
 		{
-			name:        "Virtual machine is not ready",
-			vm:          builder.NewVirtualMachineBuilder(testNamespace, testVMName).Ready(false).Build(),
-			expect:      false,
-			shouldError: false,
+			name: "provisioning Once VM with non-final VMI", printable: kubevirtv1.VirtualMachineStatusProvisioning,
+			runStrategy: kubevirtv1.RunStrategyOnce, hasVMI: true, vmiPhase: kubevirtv1.Scheduling,
+			expected: server.RESOURCEPOWERSTATE_POWERING_ON,
+		},
+		{
+			name: "provisioning Once VM with completed VMI", printable: kubevirtv1.VirtualMachineStatusProvisioning,
+			runStrategy: kubevirtv1.RunStrategyOnce, hasVMI: true, vmiPhase: kubevirtv1.Succeeded,
+			expected: server.RESOURCEPOWERSTATE_OFF,
+		},
+		{
+			name: "provisioning Manual VM before first start", printable: kubevirtv1.VirtualMachineStatusProvisioning,
+			runStrategy: kubevirtv1.RunStrategyManual, expected: server.RESOURCEPOWERSTATE_OFF,
+		},
+		{
+			name: "provisioning Manual VM with non-final VMI", printable: kubevirtv1.VirtualMachineStatusProvisioning,
+			runStrategy: kubevirtv1.RunStrategyManual, hasVMI: true, vmiPhase: kubevirtv1.Scheduling,
+			expected: server.RESOURCEPOWERSTATE_POWERING_ON,
+		},
+		{
+			name: "provisioning Manual VM with completed VMI", printable: kubevirtv1.VirtualMachineStatusProvisioning,
+			runStrategy: kubevirtv1.RunStrategyManual, hasVMI: true, vmiPhase: kubevirtv1.Succeeded,
+			expected: server.RESOURCEPOWERSTATE_OFF,
+		},
+		{name: "stopping VM", printable: kubevirtv1.VirtualMachineStatusStopping, expected: server.RESOURCEPOWERSTATE_POWERING_OFF},
+		{name: "terminating VM", printable: kubevirtv1.VirtualMachineStatusTerminating, expected: server.RESOURCEPOWERSTATE_POWERING_OFF},
+		{
+			name: "unknown VM falls back to running VMI", printable: kubevirtv1.VirtualMachineStatusUnknown,
+			hasVMI: true, vmiPhase: kubevirtv1.Running, expected: server.RESOURCEPOWERSTATE_ON,
+		},
+		{
+			name: "empty VM status falls back to VMI", printable: "",
+			hasVMI: true, vmiPhase: kubevirtv1.Running, expected: server.RESOURCEPOWERSTATE_ON,
+		},
+		{
+			name: "crash loop falls back to pending VMI", printable: kubevirtv1.VirtualMachineStatusCrashLoopBackOff,
+			hasVMI: true, vmiPhase: kubevirtv1.Pending, expected: server.RESOURCEPOWERSTATE_POWERING_ON,
+		},
+		{
+			name: "image pull error falls back to scheduling VMI", printable: kubevirtv1.VirtualMachineStatusErrImagePull,
+			hasVMI: true, vmiPhase: kubevirtv1.Scheduling, expected: server.RESOURCEPOWERSTATE_POWERING_ON,
+		},
+		{
+			name: "unschedulable VM falls back to scheduled VMI", printable: kubevirtv1.VirtualMachineStatusUnschedulable,
+			hasVMI: true, vmiPhase: kubevirtv1.Scheduled, expected: server.RESOURCEPOWERSTATE_POWERING_ON,
+		},
+		{
+			name: "unknown VM with paused VMI", printable: kubevirtv1.VirtualMachineStatusUnknown,
+			hasVMI: true, vmiPhase: kubevirtv1.Running,
+			vmiConditions: []kubevirtv1.VirtualMachineInstanceCondition{{
+				Type: kubevirtv1.VirtualMachineInstancePaused, Status: corev1.ConditionTrue,
+			}},
+			expected: server.RESOURCEPOWERSTATE_PAUSED,
+		},
+		{
+			name: "unknown VM with succeeded VMI", printable: kubevirtv1.VirtualMachineStatusUnknown,
+			hasVMI: true, vmiPhase: kubevirtv1.Succeeded, expected: server.RESOURCEPOWERSTATE_OFF,
+		},
+		{
+			name: "unknown VM with failed VMI", printable: kubevirtv1.VirtualMachineStatusUnknown,
+			hasVMI: true, vmiPhase: kubevirtv1.Failed, expected: server.RESOURCEPOWERSTATE_OFF,
+		},
+		{
+			name: "unknown VM without VMI is off", printable: kubevirtv1.VirtualMachineStatusUnknown,
+			expected: server.RESOURCEPOWERSTATE_OFF,
+		},
+		{
+			name: "unknown VMI phase omits power state", printable: kubevirtv1.VirtualMachineStatusUnknown,
+			hasVMI: true, vmiPhase: kubevirtv1.Unknown, expected: "",
+		},
+		{
+			name: "unset VMI phase omits power state", printable: kubevirtv1.VirtualMachineStatusUnknown,
+			hasVMI: true, vmiPhase: "", expected: "",
 		},
 	}
 
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
-			fakeVirtClient := kubevirtfake.NewSimpleClientset(tc.vm)
+			vm := builder.NewVirtualMachineBuilder(testNamespace, testVMName).Build()
+			vm.Status.PrintableStatus = tc.printable
+			vm.Status.Ready = tc.ready
+			if tc.runStrategy != "" {
+				vm.Spec.RunStrategy = &tc.runStrategy
+			}
+			vm.Status.StateChangeRequests = tc.stateChanges
+			objects := []runtime.Object{vm}
+			if tc.hasVMI {
+				objects = append(objects, &kubevirtv1.VirtualMachineInstance{
+					ObjectMeta: metav1.ObjectMeta{Namespace: testNamespace, Name: testVMName},
+					Status: kubevirtv1.VirtualMachineInstanceStatus{
+						Phase:      tc.vmiPhase,
+						Conditions: tc.vmiConditions,
+					},
+				})
+			}
+			fakeVirtClient := kubevirtfake.NewSimpleClientset(objects...)
+			vmrm := &VirtualMachineResourceManager{
+				virtClient:     fakeVirtClient,
+				namespace:      testNamespace,
+				name:           testVMName,
+				computerSystem: NewComputerSystem("1", "test", "", "", server.RESOURCEPOWERSTATE_OFF),
+			}
 
+			got, err := vmrm.GetComputerSystem(context.Background())
+			require.NoError(t, err)
+			require.Equal(t, tc.expected, got.GetPowerState())
+			if tc.expected != "" {
+				require.True(t, tc.expected.IsValid())
+			}
+
+			vmiReads := 0
+			for _, action := range fakeVirtClient.Actions() {
+				if action.GetVerb() == "get" && action.GetResource().Resource == "virtualmachineinstances" {
+					vmiReads++
+				}
+			}
+			require.Equal(t, 1, vmiReads)
+
+			if tc.expected == "" {
+				adapter, ok := got.(*ComputerSystemAdapter)
+				require.True(t, ok)
+				data, err := json.Marshal(adapter.ComputerSystem())
+				require.NoError(t, err)
+				var body map[string]json.RawMessage
+				require.NoError(t, json.Unmarshal(data, &body))
+				require.NotContains(t, body, "PowerState")
+			}
+		})
+	}
+}
+
+func TestVirtualMachineResourceManager_GetComputerSystemPowerStateVMIError(t *testing.T) {
+	vm := builder.NewVirtualMachineBuilder(testNamespace, testVMName).Build()
+	vm.Status.PrintableStatus = kubevirtv1.VirtualMachineStatusUnknown
+	fakeVirtClient := kubevirtfake.NewSimpleClientset(vm)
+	injectGetError(t, fakeVirtClient, "virtualmachineinstances")
+	vmrm := &VirtualMachineResourceManager{
+		virtClient:     fakeVirtClient,
+		namespace:      testNamespace,
+		name:           testVMName,
+		computerSystem: NewComputerSystem("1", "test", "", "", server.RESOURCEPOWERSTATE_OFF),
+	}
+
+	_, err := vmrm.GetComputerSystem(context.Background())
+	require.ErrorContains(t, err, "verify get failed")
+}
+
+func TestVirtualMachineResourceManager_GetComputerSystemFollowsVMHardware(t *testing.T) {
+	ctx := context.Background()
+	vm := &kubevirtv1.VirtualMachine{
+		ObjectMeta: metav1.ObjectMeta{Namespace: testNamespace, Name: testVMName},
+		Spec: kubevirtv1.VirtualMachineSpec{
+			Template: &kubevirtv1.VirtualMachineInstanceTemplateSpec{
+				Spec: kubevirtv1.VirtualMachineInstanceSpec{
+					Domain: kubevirtv1.DomainSpec{
+						CPU: &kubevirtv1.CPU{
+							Sockets: 2,
+							Cores:   3,
+							Threads: 2,
+							Model:   "host-passthrough",
+						},
+						Memory: &kubevirtv1.Memory{Guest: util.Ptr(k8sresource.MustParse("1536Mi"))},
+					},
+				},
+			},
+		},
+	}
+	fakeVirtClient := kubevirtfake.NewSimpleClientset(vm)
+	vmrm := &VirtualMachineResourceManager{
+		virtClient:     fakeVirtClient,
+		namespace:      testNamespace,
+		name:           testVMName,
+		computerSystem: NewComputerSystem("1", "test", "", "", server.RESOURCEPOWERSTATE_OFF),
+	}
+
+	getSystem := func() *ComputerSystemAdapter {
+		t.Helper()
+		got, err := vmrm.GetComputerSystem(ctx)
+		require.NoError(t, err)
+		adapter, ok := got.(*ComputerSystemAdapter)
+		require.True(t, ok)
+		return adapter
+	}
+
+	cs := getSystem().ComputerSystem()
+	require.Equal(t, util.Ptr(int64(2)), cs.ProcessorSummary.Count)
+	require.Equal(t, util.Ptr(int64(6)), cs.ProcessorSummary.CoreCount)
+	require.Equal(t, util.Ptr(int64(12)), cs.ProcessorSummary.LogicalProcessorCount)
+	require.True(t, cs.ProcessorSummary.ThreadingEnabled)
+	require.Equal(t, util.Ptr("host-passthrough"), cs.ProcessorSummary.Model)
+	require.Equal(t, util.Ptr(float32(1.5)), cs.MemorySummary.TotalSystemMemoryGiB)
+	first := cs
+
+	vm.Spec.Template.Spec.Domain.CPU = &kubevirtv1.CPU{Sockets: 4}
+	vm.Spec.Template.Spec.Domain.Memory.Guest = util.Ptr(k8sresource.MustParse("512Mi"))
+	updated, err := fakeVirtClient.KubevirtV1().VirtualMachines(testNamespace).
+		Update(ctx, vm, metav1.UpdateOptions{})
+	require.NoError(t, err)
+	vm = updated
+
+	cs = getSystem().ComputerSystem()
+	require.Equal(t, util.Ptr(int64(4)), cs.ProcessorSummary.Count)
+	require.Equal(t, util.Ptr(int64(4)), cs.ProcessorSummary.CoreCount)
+	require.Equal(t, util.Ptr(int64(4)), cs.ProcessorSummary.LogicalProcessorCount)
+	require.False(t, cs.ProcessorSummary.ThreadingEnabled)
+	require.Nil(t, cs.ProcessorSummary.Model)
+	require.Equal(t, util.Ptr(float32(0.5)), cs.MemorySummary.TotalSystemMemoryGiB)
+	require.NotSame(t, first, cs)
+	require.Equal(t, util.Ptr(int64(2)), first.ProcessorSummary.Count)
+	require.Equal(t, util.Ptr(int64(6)), first.ProcessorSummary.CoreCount)
+	require.Equal(t, util.Ptr(int64(12)), first.ProcessorSummary.LogicalProcessorCount)
+	require.Equal(t, util.Ptr(float32(1.5)), first.MemorySummary.TotalSystemMemoryGiB)
+
+	vm.Spec.Template = nil
+	_, err = fakeVirtClient.KubevirtV1().VirtualMachines(testNamespace).
+		Update(ctx, vm, metav1.UpdateOptions{})
+	require.NoError(t, err)
+
+	cs = getSystem().ComputerSystem()
+	require.Nil(t, cs.ProcessorSummary.Count)
+	require.Nil(t, cs.ProcessorSummary.CoreCount)
+	require.Nil(t, cs.ProcessorSummary.LogicalProcessorCount)
+	require.Nil(t, cs.MemorySummary.TotalSystemMemoryGiB)
+}
+
+func TestVirtualMachineResourceManager_GetComputerSystemUsesRuntimeHardware(t *testing.T) {
+	newVMI := func(topology *kubevirtv1.CPUTopology, guestCurrent *k8sresource.Quantity) *kubevirtv1.VirtualMachineInstance {
+		return &kubevirtv1.VirtualMachineInstance{
+			ObjectMeta: metav1.ObjectMeta{Namespace: testNamespace, Name: testVMName},
+			Spec: kubevirtv1.VirtualMachineInstanceSpec{
+				Domain: kubevirtv1.DomainSpec{
+					CPU:    &kubevirtv1.CPU{Sockets: 2, Cores: 3, Threads: 2, Model: "vmi-model"},
+					Memory: &kubevirtv1.Memory{Guest: util.Ptr(k8sresource.MustParse("2Gi"))},
+				},
+			},
+			Status: kubevirtv1.VirtualMachineInstanceStatus{
+				CurrentCPUTopology: topology,
+				Memory:             &kubevirtv1.MemoryStatus{GuestCurrent: guestCurrent},
+			},
+		}
+	}
+
+	testCases := []struct {
+		name              string
+		vmi               *kubevirtv1.VirtualMachineInstance
+		expectedCount     int64
+		expectedCores     int64
+		expectedLogical   int64
+		expectedMemoryGiB float32
+		expectedThreading bool
+		expectedModel     *string
+	}{
+		{
+			name: "runtime status overrides VMI spec",
+			vmi: newVMI(
+				&kubevirtv1.CPUTopology{Sockets: 4, Cores: 2, Threads: 2},
+				util.Ptr(k8sresource.MustParse("6Gi")),
+			),
+			expectedCount: 4, expectedCores: 8, expectedLogical: 16,
+			expectedMemoryGiB: 6, expectedThreading: true, expectedModel: util.Ptr("vmi-model"),
+		},
+		{
+			name:          "VMI spec is the fallback when runtime status is missing",
+			vmi:           newVMI(nil, nil),
+			expectedCount: 2, expectedCores: 6, expectedLogical: 12,
+			expectedMemoryGiB: 2, expectedThreading: true, expectedModel: util.Ptr("vmi-model"),
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			vm := &kubevirtv1.VirtualMachine{
+				ObjectMeta: metav1.ObjectMeta{Namespace: testNamespace, Name: testVMName},
+				Spec: kubevirtv1.VirtualMachineSpec{Template: &kubevirtv1.VirtualMachineInstanceTemplateSpec{
+					Spec: kubevirtv1.VirtualMachineInstanceSpec{Domain: kubevirtv1.DomainSpec{
+						CPU:    &kubevirtv1.CPU{Sockets: 1},
+						Memory: &kubevirtv1.Memory{Guest: util.Ptr(k8sresource.MustParse("1Gi"))},
+					}},
+				}},
+			}
+			vmrm := &VirtualMachineResourceManager{
+				virtClient:     kubevirtfake.NewSimpleClientset(vm, tc.vmi),
+				namespace:      testNamespace,
+				name:           testVMName,
+				computerSystem: NewComputerSystem("1", "test", "", "", server.RESOURCEPOWERSTATE_OFF),
+			}
+			got, err := vmrm.GetComputerSystem(context.Background())
+			require.NoError(t, err)
+			cs := got.(*ComputerSystemAdapter).ComputerSystem()
+			require.Equal(t, util.Ptr(tc.expectedCount), cs.ProcessorSummary.Count)
+			require.Equal(t, util.Ptr(tc.expectedCores), cs.ProcessorSummary.CoreCount)
+			require.Equal(t, util.Ptr(tc.expectedLogical), cs.ProcessorSummary.LogicalProcessorCount)
+			require.Equal(t, tc.expectedThreading, cs.ProcessorSummary.ThreadingEnabled)
+			require.Equal(t, tc.expectedModel, cs.ProcessorSummary.Model)
+			require.Equal(t, util.Ptr(tc.expectedMemoryGiB), cs.MemorySummary.TotalSystemMemoryGiB)
+		})
+	}
+}
+
+func TestVirtualMachineResourceManager_GetComputerSystemIgnoresFinalVMIHardware(t *testing.T) {
+	vm := &kubevirtv1.VirtualMachine{
+		ObjectMeta: metav1.ObjectMeta{Namespace: testNamespace, Name: testVMName},
+		Spec: kubevirtv1.VirtualMachineSpec{Template: &kubevirtv1.VirtualMachineInstanceTemplateSpec{
+			Spec: kubevirtv1.VirtualMachineInstanceSpec{Domain: kubevirtv1.DomainSpec{
+				CPU:    &kubevirtv1.CPU{Sockets: 1},
+				Memory: &kubevirtv1.Memory{Guest: util.Ptr(k8sresource.MustParse("1Gi"))},
+			}},
+		}},
+	}
+	vmi := &kubevirtv1.VirtualMachineInstance{
+		ObjectMeta: metav1.ObjectMeta{Namespace: testNamespace, Name: testVMName},
+		Spec: kubevirtv1.VirtualMachineInstanceSpec{Domain: kubevirtv1.DomainSpec{
+			CPU:    &kubevirtv1.CPU{Sockets: 8},
+			Memory: &kubevirtv1.Memory{Guest: util.Ptr(k8sresource.MustParse("8Gi"))},
+		}},
+		Status: kubevirtv1.VirtualMachineInstanceStatus{Phase: kubevirtv1.Succeeded},
+	}
+	vmrm := &VirtualMachineResourceManager{
+		virtClient:     kubevirtfake.NewSimpleClientset(vm, vmi),
+		namespace:      testNamespace,
+		name:           testVMName,
+		computerSystem: NewComputerSystem("1", "test", "", "", server.RESOURCEPOWERSTATE_OFF),
+	}
+
+	got, err := vmrm.GetComputerSystem(context.Background())
+	require.NoError(t, err)
+	cs := got.(*ComputerSystemAdapter).ComputerSystem()
+	require.Equal(t, util.Ptr(int64(1)), cs.ProcessorSummary.Count)
+	require.Equal(t, util.Ptr(int64(1)), cs.ProcessorSummary.CoreCount)
+	require.Equal(t, util.Ptr(int64(1)), cs.ProcessorSummary.LogicalProcessorCount)
+	require.Equal(t, util.Ptr(float32(1)), cs.MemorySummary.TotalSystemMemoryGiB)
+}
+
+func TestVirtualMachineResourceManager_GetPowerStatus(t *testing.T) {
+	testCases := []struct {
+		name          string
+		printable     kubevirtv1.VirtualMachinePrintableStatus
+		ready         bool
+		runStrategy   kubevirtv1.VirtualMachineRunStrategy
+		stateChanges  []kubevirtv1.VirtualMachineStateChangeRequest
+		hasVMI        bool
+		vmiPhase      kubevirtv1.VirtualMachineInstancePhase
+		vmiConditions []kubevirtv1.VirtualMachineInstanceCondition
+		expect        bool
+		shouldError   bool
+	}{
+		{name: "running VM is on without requiring readiness", printable: kubevirtv1.VirtualMachineStatusRunning, expect: true},
+		{name: "paused VM remains on", printable: kubevirtv1.VirtualMachineStatusPaused, expect: true},
+		{name: "migrating VM remains on", printable: kubevirtv1.VirtualMachineStatusMigrating, expect: true},
+		{name: "stopped VM overrides stale ready", printable: kubevirtv1.VirtualMachineStatusStopped, ready: true, expect: false},
+		{
+			name: "starting VM with running VMI is already on", printable: kubevirtv1.VirtualMachineStatusStarting,
+			hasVMI: true, vmiPhase: kubevirtv1.Running, expect: true,
+		},
+		{
+			name: "starting VM with scheduling VMI is off", printable: kubevirtv1.VirtualMachineStatusStarting,
+			hasVMI: true, vmiPhase: kubevirtv1.Scheduling, expect: false,
+		},
+		{
+			name: "stopping VM with running VMI remains on", printable: kubevirtv1.VirtualMachineStatusStopping,
+			hasVMI: true, vmiPhase: kubevirtv1.Running, expect: true,
+		},
+		{name: "terminating VM without VMI is off", printable: kubevirtv1.VirtualMachineStatusTerminating, expect: false},
+		{name: "waiting for volume binding without VMI is off", printable: kubevirtv1.VirtualMachineStatusWaitingForVolumeBinding, expect: false},
+		{
+			name: "unknown VM with running VMI is on", printable: kubevirtv1.VirtualMachineStatusUnknown,
+			hasVMI: true, vmiPhase: kubevirtv1.Running, expect: true,
+		},
+		{
+			name: "unknown VM with paused VMI is on", printable: kubevirtv1.VirtualMachineStatusUnknown,
+			hasVMI: true, vmiPhase: kubevirtv1.Running,
+			vmiConditions: []kubevirtv1.VirtualMachineInstanceCondition{{
+				Type: kubevirtv1.VirtualMachineInstancePaused, Status: corev1.ConditionTrue,
+			}},
+			expect: true,
+		},
+		{
+			name: "unknown VM with pending VMI is off", printable: kubevirtv1.VirtualMachineStatusUnknown,
+			hasVMI: true, vmiPhase: kubevirtv1.Pending, expect: false,
+		},
+		{
+			name: "unknown VM with succeeded VMI is off", printable: kubevirtv1.VirtualMachineStatusUnknown,
+			hasVMI: true, vmiPhase: kubevirtv1.Succeeded, expect: false,
+		},
+		{
+			name: "unknown VM with failed VMI is off", printable: kubevirtv1.VirtualMachineStatusUnknown,
+			hasVMI: true, vmiPhase: kubevirtv1.Failed, expect: false,
+		},
+		{name: "unknown VM without VMI is off", printable: kubevirtv1.VirtualMachineStatusUnknown, expect: false},
+		{
+			name: "empty status ignores stale ready without VMI", printable: "", ready: true, expect: false,
+		},
+		{
+			name: "unset VMI phase is off", printable: "",
+			hasVMI: true, vmiPhase: kubevirtv1.VmPhaseUnset, expect: false,
+		},
+		{
+			name: "waiting for sync VMI is off", printable: kubevirtv1.VirtualMachineStatusUnknown,
+			hasVMI: true, vmiPhase: kubevirtv1.WaitingForSync, expect: false,
+		},
+		{
+			name: "unknown VMI phase returns an error", printable: kubevirtv1.VirtualMachineStatusUnknown,
+			hasVMI: true, vmiPhase: kubevirtv1.Unknown, shouldError: true,
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			vm := builder.NewVirtualMachineBuilder(testNamespace, testVMName).Ready(tc.ready).Build()
+			vm.Status.PrintableStatus = tc.printable
+			objects := []runtime.Object{vm}
+			if tc.hasVMI {
+				objects = append(objects, &kubevirtv1.VirtualMachineInstance{
+					ObjectMeta: metav1.ObjectMeta{Namespace: testNamespace, Name: testVMName},
+					Status: kubevirtv1.VirtualMachineInstanceStatus{
+						Phase:      tc.vmiPhase,
+						Conditions: tc.vmiConditions,
+					},
+				})
+			}
+			fakeVirtClient := kubevirtfake.NewSimpleClientset(objects...)
 			vmrm := &VirtualMachineResourceManager{
 				virtClient: fakeVirtClient,
 				namespace:  testNamespace,
@@ -1011,13 +1447,31 @@ func TestVirtualMachineResourceManager_GetPowerStatus(t *testing.T) {
 			status, err := vmrm.GetPowerStatus(context.Background())
 			if tc.shouldError {
 				require.Error(t, err)
+				require.False(t, status)
 				return
 			}
-
 			require.NoError(t, err)
 			require.Equal(t, tc.expect, status)
 		})
 	}
+}
+
+func TestVirtualMachineResourceManager_GetPowerStatusVMIError(t *testing.T) {
+	vm := withPrintableStatus(
+		builder.NewVirtualMachineBuilder(testNamespace, testVMName).Build(),
+		kubevirtv1.VirtualMachineStatusUnknown,
+	)
+	fakeVirtClient := kubevirtfake.NewSimpleClientset(vm)
+	injectGetError(t, fakeVirtClient, "virtualmachineinstances")
+	vmrm := &VirtualMachineResourceManager{
+		virtClient: fakeVirtClient,
+		namespace:  testNamespace,
+		name:       testVMName,
+	}
+
+	status, err := vmrm.GetPowerStatus(context.Background())
+	require.ErrorContains(t, err, "verify get failed")
+	require.False(t, status)
 }
 
 func TestVirtualMachineResourceManager_PowerOn(t *testing.T) {
@@ -1450,17 +1904,22 @@ func TestVirtualMachineResourceManager_PowerCycle(t *testing.T) {
 		vm                  *kubevirtv1.VirtualMachine
 		vmi                 *kubevirtv1.VirtualMachineInstance
 		restartErr          string
+		deleteVMIOnRestart  bool
 		wantErr             bool
 		wantRetryable       bool
 		expectedSubresource string
 		// wantPath is the power_cycle field recorded on the access-log line;
 		// empty when the plain restart path needs no explanation.
-		wantPath string
+		wantPath                string
+		wantSubresourceSequence []string
 	}{
 		{
-			name:                "Power cycle a running virtual machine should trigger VM restart",
-			vm:                  builder.NewVirtualMachineBuilder(testNamespace, testVMName).Ready(true).Build(),
-			vmi:                 builder.NewVirtualMachineInstanceBuilder(testNamespace, testVMName).Build(),
+			name: "Power cycle a running virtual machine should trigger VM restart",
+			vm: withPrintableStatus(
+				builder.NewVirtualMachineBuilder(testNamespace, testVMName).Ready(true).Build(),
+				kubevirtv1.VirtualMachineStatusRunning,
+			),
+			vmi:                 builder.NewVirtualMachineInstanceBuilder(testNamespace, testVMName).Phase(kubevirtv1.Running).Build(),
 			expectedSubresource: "restart",
 		},
 		{
@@ -1468,43 +1927,68 @@ func TestVirtualMachineResourceManager_PowerCycle(t *testing.T) {
 			// Soft→on→reset race: VMI is already present/starting while
 			// VM.Status.Ready is still false. Falling back to PowerOn is a
 			// silent no-op under RunStrategyAlways and swallows the reset.
-			vm: builder.NewVirtualMachineBuilder(testNamespace, testVMName).
-				Ready(false).
-				RunStrategy(kubevirtv1.RunStrategyAlways).
-				Build(),
-			vmi:                 builder.NewVirtualMachineInstanceBuilder(testNamespace, testVMName).Build(),
+			vm: withPrintableStatus(
+				builder.NewVirtualMachineBuilder(testNamespace, testVMName).
+					Ready(false).
+					RunStrategy(kubevirtv1.RunStrategyAlways).
+					Build(),
+				kubevirtv1.VirtualMachineStatusStarting,
+			),
+			vmi:                 builder.NewVirtualMachineInstanceBuilder(testNamespace, testVMName).Phase(kubevirtv1.Scheduling).Build(),
 			expectedSubresource: "restart",
 			wantPath:            "restart",
 		},
 		{
-			name:                "Power cycle a halted virtual machine should trigger VM start",
-			vm:                  builder.NewVirtualMachineBuilder(testNamespace, testVMName).Build(),
+			name: "Power cycle with ambiguous VM and unknown VMI phase restarts",
+			vm: withPrintableStatus(
+				builder.NewVirtualMachineBuilder(testNamespace, testVMName).
+					Ready(false).
+					RunStrategy(kubevirtv1.RunStrategyAlways).
+					Build(),
+				kubevirtv1.VirtualMachineStatusUnknown,
+			),
+			vmi:                 builder.NewVirtualMachineInstanceBuilder(testNamespace, testVMName).Phase(kubevirtv1.Unknown).Build(),
+			expectedSubresource: "restart",
+			wantPath:            "restart",
+		},
+		{
+			name: "Power cycle a halted virtual machine should trigger VM start",
+			vm: withPrintableStatus(
+				builder.NewVirtualMachineBuilder(testNamespace, testVMName).Build(),
+				kubevirtv1.VirtualMachineStatusStopped,
+			),
 			vmi:                 nil,
 			expectedSubresource: "start",
 			wantPath:            "power_on",
 		},
 		{
 			name: "Restart fails with Stop+Start queued → nil (idempotent restart underway)",
-			vm: builder.NewVirtualMachineBuilder(testNamespace, testVMName).
-				Ready(true).
-				WithStateChangeRequests(
-					kubevirtv1.VirtualMachineStateChangeRequest{Action: kubevirtv1.StopRequest},
-					kubevirtv1.VirtualMachineStateChangeRequest{Action: kubevirtv1.StartRequest},
-				).
-				Build(),
-			vmi:                 builder.NewVirtualMachineInstanceBuilder(testNamespace, testVMName).Build(),
+			vm: withPrintableStatus(
+				builder.NewVirtualMachineBuilder(testNamespace, testVMName).
+					Ready(true).
+					WithStateChangeRequests(
+						kubevirtv1.VirtualMachineStateChangeRequest{Action: kubevirtv1.StopRequest},
+						kubevirtv1.VirtualMachineStateChangeRequest{Action: kubevirtv1.StartRequest},
+					).
+					Build(),
+				kubevirtv1.VirtualMachineStatusRunning,
+			),
+			vmi:                 builder.NewVirtualMachineInstanceBuilder(testNamespace, testVMName).Phase(kubevirtv1.Running).Build(),
 			restartErr:          "unable to complete request: stop/start already underway",
 			expectedSubresource: "restart",
 		},
 		{
 			name: "Restart fails with only StopRequest → ErrRetryable (soft-off in progress)",
-			vm: builder.NewVirtualMachineBuilder(testNamespace, testVMName).
-				Ready(true).
-				WithStateChangeRequests(
-					kubevirtv1.VirtualMachineStateChangeRequest{Action: kubevirtv1.StopRequest},
-				).
-				Build(),
-			vmi:                 builder.NewVirtualMachineInstanceBuilder(testNamespace, testVMName).Build(),
+			vm: withPrintableStatus(
+				builder.NewVirtualMachineBuilder(testNamespace, testVMName).
+					Ready(true).
+					WithStateChangeRequests(
+						kubevirtv1.VirtualMachineStateChangeRequest{Action: kubevirtv1.StopRequest},
+					).
+					Build(),
+				kubevirtv1.VirtualMachineStatusStopping,
+			),
+			vmi:                 builder.NewVirtualMachineInstanceBuilder(testNamespace, testVMName).Phase(kubevirtv1.Running).Build(),
 			restartErr:          "unable to complete request: stop/start already underway",
 			wantErr:             true,
 			wantRetryable:       true,
@@ -1512,9 +1996,10 @@ func TestVirtualMachineResourceManager_PowerCycle(t *testing.T) {
 		},
 		{
 			name: "Restart fails while non-final VMI present → ErrRetryable (transitional)",
-			vm: builder.NewVirtualMachineBuilder(testNamespace, testVMName).
-				Ready(true).
-				Build(),
+			vm: withPrintableStatus(
+				builder.NewVirtualMachineBuilder(testNamespace, testVMName).Ready(true).Build(),
+				kubevirtv1.VirtualMachineStatusRunning,
+			),
 			vmi: builder.NewVirtualMachineInstanceBuilder(testNamespace, testVMName).
 				Phase(kubevirtv1.Running).
 				Build(),
@@ -1524,14 +2009,17 @@ func TestVirtualMachineResourceManager_PowerCycle(t *testing.T) {
 			expectedSubresource: "restart",
 		},
 		{
-			name: "Restart fails after VMI gone → fall back to PowerOn",
-			vm: builder.NewVirtualMachineBuilder(testNamespace, testVMName).
-				Ready(true).
-				Build(),
-			vmi:                 nil,
-			restartErr:          "VM is not running",
-			expectedSubresource: "start",
-			wantPath:            "power_on",
+			name: "Restart fails after VMI disappears → fall back to PowerOn",
+			vm: withPrintableStatus(
+				builder.NewVirtualMachineBuilder(testNamespace, testVMName).Ready(true).Build(),
+				kubevirtv1.VirtualMachineStatusRunning,
+			),
+			vmi:                     builder.NewVirtualMachineInstanceBuilder(testNamespace, testVMName).Phase(kubevirtv1.Running).Build(),
+			restartErr:              "VM is not running",
+			deleteVMIOnRestart:      true,
+			expectedSubresource:     "start",
+			wantPath:                "power_on",
+			wantSubresourceSequence: []string{"restart", "start"},
 		},
 	}
 
@@ -1543,7 +2031,21 @@ func TestVirtualMachineResourceManager_PowerCycle(t *testing.T) {
 				err := fakeVirtClient.Tracker().Add(tc.vmi)
 				require.NoError(t, err, "Mock resource should add into fake client tracker")
 			}
-			if tc.restartErr != "" {
+			if tc.deleteVMIOnRestart {
+				fakeVirtClient.PrependReactor("put", "virtualmachines", func(action k8stesting.Action) (bool, runtime.Object, error) {
+					if action.GetSubresource() != "restart" {
+						return false, nil, nil
+					}
+					if err := fakeVirtClient.Tracker().Delete(
+						kubevirtv1.SchemeGroupVersion.WithResource("virtualmachineinstances"),
+						testNamespace,
+						testVMName,
+					); err != nil {
+						return true, nil, err
+					}
+					return true, nil, errors.New(tc.restartErr)
+				})
+			} else if tc.restartErr != "" {
 				injectSubresourceError(t, fakeVirtClient, "restart", tc.restartErr)
 			}
 
@@ -1563,6 +2065,15 @@ func TestVirtualMachineResourceManager_PowerCycle(t *testing.T) {
 				require.NoError(t, err)
 			}
 			requirePutSubresourceAction(t, fakeVirtClient.Actions(), tc.expectedSubresource)
+			if tc.wantSubresourceSequence != nil {
+				var gotSequence []string
+				for _, action := range fakeVirtClient.Actions() {
+					if action.GetVerb() == "put" {
+						gotSequence = append(gotSequence, action.GetSubresource())
+					}
+				}
+				require.Equal(t, tc.wantSubresourceSequence, gotSequence)
+			}
 
 			accesslog.Emit(ctx, logrus.InfoLevel, "test", nil, nil)
 			gotPath, _ := hook.LastEntry().Data["power_cycle"].(string)
@@ -1579,23 +2090,44 @@ func TestVirtualMachineResourceManager_ForcePowerCycle(t *testing.T) {
 		expectedSubresource string
 	}{
 		{
-			name:                "Force power cycle a running virtual machine should trigger immediate VM restart",
-			vm:                  builder.NewVirtualMachineBuilder(testNamespace, testVMName).Ready(true).Build(),
-			vmi:                 builder.NewVirtualMachineInstanceBuilder(testNamespace, testVMName).Build(),
+			name: "Force power cycle a running virtual machine should trigger immediate VM restart",
+			vm: withPrintableStatus(
+				builder.NewVirtualMachineBuilder(testNamespace, testVMName).Ready(true).Build(),
+				kubevirtv1.VirtualMachineStatusRunning,
+			),
+			vmi:                 builder.NewVirtualMachineInstanceBuilder(testNamespace, testVMName).Phase(kubevirtv1.Running).Build(),
 			expectedSubresource: "restart",
 		},
 		{
 			name: "Force power cycle while VMI exists but Ready=false should still restart (startup race)",
-			vm: builder.NewVirtualMachineBuilder(testNamespace, testVMName).
-				Ready(false).
-				RunStrategy(kubevirtv1.RunStrategyAlways).
-				Build(),
-			vmi:                 builder.NewVirtualMachineInstanceBuilder(testNamespace, testVMName).Build(),
+			vm: withPrintableStatus(
+				builder.NewVirtualMachineBuilder(testNamespace, testVMName).
+					Ready(false).
+					RunStrategy(kubevirtv1.RunStrategyAlways).
+					Build(),
+				kubevirtv1.VirtualMachineStatusStarting,
+			),
+			vmi:                 builder.NewVirtualMachineInstanceBuilder(testNamespace, testVMName).Phase(kubevirtv1.Scheduling).Build(),
 			expectedSubresource: "restart",
 		},
 		{
-			name:                "Force power cycle a halted virtual machine should trigger VM start",
-			vm:                  builder.NewVirtualMachineBuilder(testNamespace, testVMName).Build(),
+			name: "Force power cycle with ambiguous VM and unknown VMI phase restarts",
+			vm: withPrintableStatus(
+				builder.NewVirtualMachineBuilder(testNamespace, testVMName).
+					Ready(false).
+					RunStrategy(kubevirtv1.RunStrategyAlways).
+					Build(),
+				kubevirtv1.VirtualMachineStatusUnknown,
+			),
+			vmi:                 builder.NewVirtualMachineInstanceBuilder(testNamespace, testVMName).Phase(kubevirtv1.Unknown).Build(),
+			expectedSubresource: "restart",
+		},
+		{
+			name: "Force power cycle a halted virtual machine should trigger VM start",
+			vm: withPrintableStatus(
+				builder.NewVirtualMachineBuilder(testNamespace, testVMName).Build(),
+				kubevirtv1.VirtualMachineStatusStopped,
+			),
 			expectedSubresource: "start",
 		},
 	}

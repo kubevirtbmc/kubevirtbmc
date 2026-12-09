@@ -33,6 +33,21 @@ func NewAPIService(bmcUser string, bmcPassword string, resourceManager resourcem
 	}
 }
 
+func redfishErrorResponse(status int, err error) (server.ImplResponse, error) {
+	return server.Response(status, server.RedfishError{
+		Error: server.RedfishErrorError{
+			Code:    "Base.1.2.GeneralError",
+			Message: "A general error has occurred. See ExtendedInfo for more information.",
+			MessageExtendedInfo: []server.MessageV120Message{
+				{
+					MessageId: "Base.1.2.GeneralError",
+					Message:   err.Error(),
+				},
+			},
+		},
+	}), nil
+}
+
 // RedfishV1Get -
 func (s *APIService) RedfishV1Get(ctx context.Context) (server.ImplResponse, error) {
 	return server.Response(200, s.handler.GetServiceRoot()), nil
@@ -414,13 +429,38 @@ func (s *APIService) RedfishV1SystemsComputerSystemIdActionsComputerSystemSetDef
 
 // RedfishV1SystemsComputerSystemIdOperatingSystemGet -
 func (s *APIService) RedfishV1SystemsComputerSystemIdOperatingSystemGet(ctx context.Context, computerSystemId string) (server.ImplResponse, error) {
-	operatingSystem := server.OperatingSystemV101OperatingSystem{
-		OdataContext: "/redfish/v1/$metadata#OperatingSystem.OperatingSystem",
-		OdataId:      "/redfish/v1/Systems/1/OperatingSystem",
-		OdataType:    "#OperatingSystem.v1_0_1.OperatingSystem",
-		Name:         "Operating System",
-		Id:           "1",
+	operatingSystem, err := s.handler.GetOperatingSystem(ctx)
+	if err != nil {
+		return redfishErrorResponse(http.StatusInternalServerError, err)
+	}
+	return server.Response(200, operatingSystem), nil
+}
+
+// RedfishV1SystemsComputerSystemIdSimpleStorageGet -
+func (s *APIService) RedfishV1SystemsComputerSystemIdSimpleStorageGet(ctx context.Context, computerSystemId string) (server.ImplResponse, error) {
+	return server.Response(200, s.handler.GetSimpleStorageCollection()), nil
+}
+
+// RedfishV1SystemsComputerSystemIdSimpleStorageSimpleStorageIdGet -
+func (s *APIService) RedfishV1SystemsComputerSystemIdSimpleStorageSimpleStorageIdGet(ctx context.Context, computerSystemId string, simpleStorageId string) (server.ImplResponse, error) {
+	if simpleStorageId != "1" {
+		return redfishErrorResponse(http.StatusNotFound, fmt.Errorf("SimpleStorage %q not found", simpleStorageId))
+	}
+	simpleStorage, err := s.handler.GetSimpleStorage(ctx)
+	if err != nil {
+		return redfishErrorResponse(http.StatusInternalServerError, err)
 	}
 
-	return server.Response(200, operatingSystem), nil
+	raw, err := json.Marshal(simpleStorage)
+	if err != nil {
+		return redfishErrorResponse(http.StatusInternalServerError, err)
+	}
+	var body map[string]any
+	if err := json.Unmarshal(raw, &body); err != nil {
+		return redfishErrorResponse(http.StatusInternalServerError, err)
+	}
+	// Chassis and full Storage are not implemented. Omit Links rather than
+	// emitting the generated model's zero-value navigation objects.
+	delete(body, "Links")
+	return server.Response(200, body), nil
 }

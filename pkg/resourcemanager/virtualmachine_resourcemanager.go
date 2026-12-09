@@ -167,21 +167,125 @@ func (m *VirtualMachineResourceManager) GetComputerSystem(ctx context.Context) (
 		return nil, fmt.Errorf("computer system not initialized")
 	}
 
-	// Update the power state just-in-time until we actually implement a control loop for it
+	// Update power state and hardware summaries just-in-time until we actually
+	// implement a control loop for them.
 	vm, err := m.virtClient.KubevirtV1().VirtualMachines(m.namespace).
 		Get(ctx, m.name, metav1.GetOptions{})
 	if err != nil {
 		return nil, err
 	}
 
-	switch vm.Status.Ready {
-	case true:
-		m.computerSystem.SetPowerState(server.RESOURCEPOWERSTATE_ON)
-	case false:
-		m.computerSystem.SetPowerState(server.RESOURCEPOWERSTATE_OFF)
+	vmi, err := m.virtClient.KubevirtV1().VirtualMachineInstances(m.namespace).
+		Get(ctx, m.name, metav1.GetOptions{})
+	if err != nil && !apierrors.IsNotFound(err) {
+		return nil, err
+	}
+	if apierrors.IsNotFound(err) {
+		vmi = nil
 	}
 
-	return m.computerSystem, nil
+	powerState, err := m.getComputerSystemPowerState(vm, vmi)
+	if err != nil {
+		return nil, err
+	}
+	computerSystem := m.computerSystem.Clone()
+	computerSystem.SetPowerState(powerState)
+
+	var domain *kubevirtv1.DomainSpec
+	switch {
+	case vmi != nil && !vmi.IsFinal():
+		domain = vmi.Spec.Domain.DeepCopy()
+		if topology := vmi.Status.CurrentCPUTopology; topology != nil {
+			if domain.CPU == nil {
+				domain.CPU = &kubevirtv1.CPU{}
+			}
+			domain.CPU.Sockets = topology.Sockets
+			domain.CPU.Cores = topology.Cores
+			domain.CPU.Threads = topology.Threads
+		}
+		if memory := vmi.Status.Memory; memory != nil && memory.GuestCurrent != nil {
+			if domain.Memory == nil {
+				domain.Memory = &kubevirtv1.Memory{}
+			}
+			domain.Memory.Guest = memory.GuestCurrent
+		}
+	case vm.Spec.Template != nil:
+		// TODO: Resolve instancetype and preference references for stopped VMs.
+		domain = &vm.Spec.Template.Spec.Domain
+	}
+	computerSystem.SetHardwareSummary(domain)
+
+	return computerSystem, nil
+}
+
+func (m *VirtualMachineResourceManager) getComputerSystemPowerState(
+	vm *kubevirtv1.VirtualMachine,
+	vmi *kubevirtv1.VirtualMachineInstance,
+) (server.ResourcePowerState, error) {
+	switch vm.Status.PrintableStatus {
+	case kubevirtv1.VirtualMachineStatusRunning, kubevirtv1.VirtualMachineStatusMigrating:
+		return server.RESOURCEPOWERSTATE_ON, nil
+	case kubevirtv1.VirtualMachineStatusStopped:
+		return server.RESOURCEPOWERSTATE_OFF, nil
+	case kubevirtv1.VirtualMachineStatusPaused:
+		return server.RESOURCEPOWERSTATE_PAUSED, nil
+	case kubevirtv1.VirtualMachineStatusStarting,
+		kubevirtv1.VirtualMachineStatusWaitingForVolumeBinding:
+		return server.RESOURCEPOWERSTATE_POWERING_ON, nil
+	case kubevirtv1.VirtualMachineStatusProvisioning:
+		if vm.Spec.RunStrategy != nil && *vm.Spec.RunStrategy == kubevirtv1.RunStrategyOnce {
+			if vmi == nil {
+				return server.RESOURCEPOWERSTATE_POWERING_ON, nil
+			}
+			if vmi.IsFinal() {
+				return server.RESOURCEPOWERSTATE_OFF, nil
+			}
+			return server.RESOURCEPOWERSTATE_POWERING_ON, nil
+		}
+		if hasPendingStartRequest(vm.Status.StateChangeRequests) {
+			return server.RESOURCEPOWERSTATE_POWERING_ON, nil
+		}
+		runStrategy, err := vm.RunStrategy()
+		if err != nil {
+			return server.RESOURCEPOWERSTATE_OFF, nil
+		}
+		switch runStrategy {
+		case kubevirtv1.RunStrategyAlways, kubevirtv1.RunStrategyRerunOnFailure:
+			return server.RESOURCEPOWERSTATE_POWERING_ON, nil
+		case kubevirtv1.RunStrategyManual:
+			if vmi == nil || vmi.IsFinal() {
+				return server.RESOURCEPOWERSTATE_OFF, nil
+			}
+			return server.RESOURCEPOWERSTATE_POWERING_ON, nil
+		default:
+			return server.RESOURCEPOWERSTATE_OFF, nil
+		}
+	case kubevirtv1.VirtualMachineStatusStopping, kubevirtv1.VirtualMachineStatusTerminating:
+		return server.RESOURCEPOWERSTATE_POWERING_OFF, nil
+	}
+
+	// Error and unknown VM statuses do not establish the actual power state.
+	// The VMI can; if it cannot either, omit PowerState rather than inventing
+	// a non-standard Redfish enum or guessing Off.
+	if vmi == nil {
+		return server.RESOURCEPOWERSTATE_OFF, nil
+	}
+
+	for _, condition := range vmi.Status.Conditions {
+		if condition.Type == kubevirtv1.VirtualMachineInstancePaused && condition.Status == corev1.ConditionTrue {
+			return server.RESOURCEPOWERSTATE_PAUSED, nil
+		}
+	}
+	switch vmi.Status.Phase {
+	case kubevirtv1.Running:
+		return server.RESOURCEPOWERSTATE_ON, nil
+	case kubevirtv1.Pending, kubevirtv1.Scheduling, kubevirtv1.Scheduled:
+		return server.RESOURCEPOWERSTATE_POWERING_ON, nil
+	case kubevirtv1.Succeeded, kubevirtv1.Failed:
+		return server.RESOURCEPOWERSTATE_OFF, nil
+	default:
+		return "", nil
+	}
 }
 
 func (m *VirtualMachineResourceManager) GetManager(ctx context.Context) (ManagerInterface, error) {
@@ -480,26 +584,53 @@ func isOrphanVirtualMedia(vm *kubevirtv1.VirtualMachine, dv *cdiv1.DataVolume) b
 	return true
 }
 
+// GetPowerStatus reports the IPMI §28.2 power bit: current system power,
+// not readiness or a transitional Redfish state. Paused remains powered on;
+// transitional and ambiguous VM states are resolved from the VMI.
 func (m *VirtualMachineResourceManager) GetPowerStatus(ctx context.Context) (bool, error) {
-	// TODO: Implement a control loop to keep the power state in sync, then we will be able to
-	// return the power state from the intermediate object, i.e. ComputerSystem.
-	//
-	// ps := m.computerSystem.GetPowerState()
-	// switch ps {
-	// case server.RESOURCEPOWERSTATE_ON, server.RESOURCEPOWERSTATE_POWERING_ON:
-	// 	return true, nil
-	// case server.RESOURCEPOWERSTATE_OFF, server.RESOURCEPOWERSTATE_POWERING_OFF:
-	// 	return false, nil
-	// default:
-	// 	return false, nil
-	// }
 	vm, err := m.virtClient.KubevirtV1().VirtualMachines(m.namespace).
 		Get(ctx, m.name, metav1.GetOptions{})
 	if err != nil {
 		return false, err
 	}
 
-	return vm.Status.Ready, nil
+	switch vm.Status.PrintableStatus {
+	case kubevirtv1.VirtualMachineStatusRunning,
+		kubevirtv1.VirtualMachineStatusPaused,
+		kubevirtv1.VirtualMachineStatusMigrating:
+		return true, nil
+	case kubevirtv1.VirtualMachineStatusStopped:
+		return false, nil
+	}
+
+	vmi, err := m.virtClient.KubevirtV1().VirtualMachineInstances(m.namespace).
+		Get(ctx, m.name, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+
+	for _, condition := range vmi.Status.Conditions {
+		if condition.Type == kubevirtv1.VirtualMachineInstancePaused && condition.Status == corev1.ConditionTrue {
+			return true, nil
+		}
+	}
+	switch vmi.Status.Phase {
+	case kubevirtv1.Running:
+		return true, nil
+	case kubevirtv1.VmPhaseUnset,
+		kubevirtv1.Pending,
+		kubevirtv1.Scheduling,
+		kubevirtv1.Scheduled,
+		kubevirtv1.WaitingForSync,
+		kubevirtv1.Succeeded,
+		kubevirtv1.Failed:
+		return false, nil
+	default:
+		return false, fmt.Errorf("cannot determine VM power state from VMI phase %q", vmi.Status.Phase)
+	}
 }
 
 // vmDesiresRunning reports whether the run strategy (Always/RerunOnFailure/
@@ -635,36 +766,34 @@ func (m *VirtualMachineResourceManager) ForcePowerCycle(ctx context.Context) err
 	return m.powerCycle(ctx, true)
 }
 
-// powerCycle restarts whenever the VM is up or a non-final VMI is present;
-// only an absent/final VMI falls back to PowerOn (PowerOn with a live VMI
-// is a silent no-op under RunStrategyAlways). force sets GracePeriodSeconds=0.
+// powerCycle restarts whenever a non-final VMI exists; an absent or final VMI
+// falls back to PowerOn. force sets GracePeriodSeconds=0.
 //
 // The path taken is recorded onto the access-log line rather than logged
 // outright: the caller asked for a reset, so which KubeVirt verb served it only
 // matters alongside the outcome of that request.
 func (m *VirtualMachineResourceManager) powerCycle(ctx context.Context, force bool) error {
-	isUp, err := m.GetPowerStatus(ctx)
-	if err != nil {
-		return err
-	}
 	opts := &kubevirtv1.RestartOptions{}
 	if force {
 		opts.GracePeriodSeconds = ptr.To[int64](0)
 	}
-	if isUp {
-		return m.restartOrVerify(ctx, opts)
-	}
-	vmi, vmiErr := m.virtClient.KubevirtV1().VirtualMachineInstances(m.namespace).
+
+	vmi, err := m.virtClient.KubevirtV1().VirtualMachineInstances(m.namespace).
 		Get(ctx, m.name, metav1.GetOptions{})
-	if vmiErr == nil && !vmi.IsFinal() {
-		accesslog.Record(ctx, logrus.Fields{
-			"power_cycle": "restart",
-			"vm_ready":    false,
-			"vmi_phase":   vmi.Status.Phase,
-		})
+	if err == nil && !vmi.IsFinal() {
+		if vmi.Status.Phase != kubevirtv1.Running {
+			accesslog.Record(ctx, logrus.Fields{
+				"power_cycle": "restart",
+				"vmi_phase":   vmi.Status.Phase,
+			})
+		}
 		return m.restartOrVerify(ctx, opts)
 	}
-	accesslog.Record(ctx, logrus.Fields{"power_cycle": "power_on", "vm_ready": false})
+	if err != nil && !apierrors.IsNotFound(err) {
+		return err
+	}
+
+	accesslog.Record(ctx, logrus.Fields{"power_cycle": "power_on"})
 	return m.PowerOn(ctx)
 }
 
@@ -695,7 +824,7 @@ func (m *VirtualMachineResourceManager) restartOrVerify(ctx context.Context, opt
 	if vmiErr == nil && !vmi.IsFinal() {
 		return &ErrRetryable{Err: err}
 	}
-	// VMI gone between GetPowerStatus and Restart: complete the cycle via PowerOn.
+	// VMI gone between the initial VMI check and Restart: complete the cycle via PowerOn.
 	accesslog.Record(ctx, logrus.Fields{"power_cycle": "power_on"})
 	return m.PowerOn(ctx)
 }

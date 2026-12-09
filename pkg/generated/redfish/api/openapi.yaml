@@ -583,6 +583,64 @@ paths:
               schema:
                 $ref: "#/components/schemas/RedfishError"
           description: Error condition
+  /redfish/v1/Systems/{ComputerSystemId}/SimpleStorage:
+    get:
+      parameters:
+      - description: The value of the Id property of the ComputerSystem resource
+        explode: false
+        in: path
+        name: ComputerSystemId
+        required: true
+        schema:
+          type: string
+        style: simple
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SimpleStorageCollection_SimpleStorageCollection"
+          description: The response contains a representation of the SimpleStorageCollection
+            resource
+        default:
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RedfishError"
+          description: Error condition
+  /redfish/v1/Systems/{ComputerSystemId}/SimpleStorage/{SimpleStorageId}:
+    get:
+      parameters:
+      - description: The value of the Id property of the ComputerSystem resource
+        explode: false
+        in: path
+        name: ComputerSystemId
+        required: true
+        schema:
+          type: string
+        style: simple
+      - description: The value of the Id property of the SimpleStorage resource
+        explode: false
+        in: path
+        name: SimpleStorageId
+        required: true
+        schema:
+          type: string
+        style: simple
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SimpleStorage_v1_3_1_SimpleStorage"
+          description: The response contains a representation of the SimpleStorage
+            resource
+        default:
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RedfishError"
+          description: Error condition
 components:
   schemas:
     RedfishError:
@@ -7047,6 +7105,513 @@ components:
           \ machine engine, such as HyperV, VirtualMachineEngines should contain additional\
           \ entries to represent the backend virtual machine engines."
         Xen: This value shall indicate the virtual machine engine is Xen.
+    SimpleStorageCollection_SimpleStorageCollection:
+      additionalProperties: false
+      description: The SimpleStorageCollection schema contains a collection of simple
+        storage instances.
+      example:
+        '@odata.context': '@odata.context'
+        '@odata.etag': '@odata.etag'
+        '@odata.id': '@odata.id'
+        '@odata.type': '@odata.type'
+        Description: Description
+        Members:
+        - '@odata.id': '@odata.id'
+        - '@odata.id': '@odata.id'
+        Members@odata.count: 0
+        Members@odata.nextLink: Members@odata.nextLink
+        Name: ""
+        Oem:
+          key: ""
+      properties:
+        '@odata.context':
+          description: The OData description of a payload.
+          format: uri-reference
+          readOnly: true
+          type: string
+          x-longDescription: The value of this property shall be the context URL that
+            describes the resource according to OData-Protocol and shall be of the
+            form defined in the Redfish specification.
+        '@odata.etag':
+          description: The current ETag of the resource.
+          readOnly: true
+          type: string
+          x-longDescription: The value of this property shall be a string that is
+            defined by the ETag HTTP header definition in RFC7232.
+        '@odata.id':
+          description: The unique identifier for a resource.
+          format: uri-reference
+          readOnly: true
+          type: string
+          x-longDescription: The value of this property shall be the unique identifier
+            for the resource and it shall be of the form defined in the Redfish specification.
+        '@odata.type':
+          description: The type of a resource.
+          readOnly: true
+          type: string
+          x-longDescription: The value of this property shall be a URI fragment that
+            specifies the type of the resource and it shall be of the form defined
+            in the Redfish specification.
+        Description:
+          description: The description of this resource.  Used for commonality in
+            the schema definitions.
+          type: string
+          x-longDescription: This property shall contain the description of this resource.  The
+            value shall conform with the 'Description' clause of the Redfish Specification.
+        Members:
+          description: The members of this collection.
+          items:
+            $ref: "#/components/schemas/odata-v4_idRef"
+          readOnly: true
+          type: array
+          x-longDescription: This property shall contain an array of links to the
+            members of this collection.
+        Members@odata.count:
+          description: The number of items in a collection.
+          format: int64
+          readOnly: true
+          type: integer
+          x-longDescription: The value of this property shall be an integer representing
+            the number of items in a collection.
+        Members@odata.nextLink:
+          description: The URI to the resource containing the next set of partial
+            members.
+          format: uri-reference
+          readOnly: true
+          type: string
+          x-longDescription: "The value of this property shall be a URI to a resource,\
+            \ with the same @odata.type, containing the next set of partial members."
+        Name:
+          allOf:
+          - $ref: "#/components/schemas/Resource_Name"
+          readOnly: true
+        Oem:
+          additionalProperties: true
+          description: The OEM extension.
+          properties: {}
+          type: object
+          x-longDescription: This object represents the OEM properties.  The resource
+            values shall comply with the Redfish Specification-described requirements.
+          x-patternProperties:
+            ^([a-zA-Z_][a-zA-Z0-9_]*)?@(odata|Redfish|Message)\.[a-zA-Z_][a-zA-Z0-9_]*$:
+              description: This property shall specify a valid odata or Redfish property.
+            ^[A-Za-z0-9_]+$:
+              $ref: "#/components/schemas/Resource_OemObject"
+      required:
+      - '@odata.id'
+      - '@odata.type'
+      - Members
+      - Members@odata.count
+      - Name
+      type: object
+      x-longDescription: This Resource shall represent a Resource Collection of SimpleStorage
+        instances for a Redfish implementation.
+      x-patternProperties:
+        ^([a-zA-Z_][a-zA-Z0-9_]*)?@(odata|Redfish|Message)\.[a-zA-Z_][a-zA-Z0-9_]*$:
+          description: This property shall specify a valid odata or Redfish property.
+    SimpleStorage_v1_3_1_SimpleStorage:
+      additionalProperties: false
+      description: The SimpleStorage schema represents the properties of a storage
+        controller and its directly-attached devices.
+      example:
+        '@odata.context': '@odata.context'
+        '@odata.etag': '@odata.etag'
+        '@odata.id': '@odata.id'
+        '@odata.type': '@odata.type'
+        Actions:
+          Oem:
+            key: ""
+        Description: Description
+        Devices:
+        - CapacityBytes: 0
+          Manufacturer: Manufacturer
+          Model: Model
+          Name: Name
+          Oem:
+            key: ""
+          Status:
+            Conditions:
+            - LogEntry:
+                '@odata.id': '@odata.id'
+              Message: Message
+              MessageArgs:
+              - MessageArgs
+              - MessageArgs
+              MessageId: MessageId
+              OriginOfCondition:
+                '@odata.id': '@odata.id'
+              Resolution: Resolution
+              ResolutionSteps:
+              - null
+              - null
+              Severity: OK
+              Timestamp: 2000-01-23T04:56:07.000+00:00
+            - LogEntry:
+                '@odata.id': '@odata.id'
+              Message: Message
+              MessageArgs:
+              - MessageArgs
+              - MessageArgs
+              MessageId: MessageId
+              OriginOfCondition:
+                '@odata.id': '@odata.id'
+              Resolution: Resolution
+              ResolutionSteps:
+              - null
+              - null
+              Severity: OK
+              Timestamp: 2000-01-23T04:56:07.000+00:00
+            Health: null
+            HealthRollup: null
+            Oem:
+              key: ""
+            State: Enabled
+        - CapacityBytes: 0
+          Manufacturer: Manufacturer
+          Model: Model
+          Name: Name
+          Oem:
+            key: ""
+          Status:
+            Conditions:
+            - LogEntry:
+                '@odata.id': '@odata.id'
+              Message: Message
+              MessageArgs:
+              - MessageArgs
+              - MessageArgs
+              MessageId: MessageId
+              OriginOfCondition:
+                '@odata.id': '@odata.id'
+              Resolution: Resolution
+              ResolutionSteps:
+              - null
+              - null
+              Severity: OK
+              Timestamp: 2000-01-23T04:56:07.000+00:00
+            - LogEntry:
+                '@odata.id': '@odata.id'
+              Message: Message
+              MessageArgs:
+              - MessageArgs
+              - MessageArgs
+              MessageId: MessageId
+              OriginOfCondition:
+                '@odata.id': '@odata.id'
+              Resolution: Resolution
+              ResolutionSteps:
+              - null
+              - null
+              Severity: OK
+              Timestamp: 2000-01-23T04:56:07.000+00:00
+            Health: null
+            HealthRollup: null
+            Oem:
+              key: ""
+            State: Enabled
+        Id: ""
+        Links:
+          Chassis:
+            '@odata.id': '@odata.id'
+          Oem:
+            key: ""
+          Storage:
+            '@odata.id': '@odata.id'
+        Name: ""
+        Oem:
+          key: ""
+        Status:
+          Conditions:
+          - LogEntry:
+              '@odata.id': '@odata.id'
+            Message: Message
+            MessageArgs:
+            - MessageArgs
+            - MessageArgs
+            MessageId: MessageId
+            OriginOfCondition:
+              '@odata.id': '@odata.id'
+            Resolution: Resolution
+            ResolutionSteps:
+            - null
+            - null
+            Severity: OK
+            Timestamp: 2000-01-23T04:56:07.000+00:00
+          - LogEntry:
+              '@odata.id': '@odata.id'
+            Message: Message
+            MessageArgs:
+            - MessageArgs
+            - MessageArgs
+            MessageId: MessageId
+            OriginOfCondition:
+              '@odata.id': '@odata.id'
+            Resolution: Resolution
+            ResolutionSteps:
+            - null
+            - null
+            Severity: OK
+            Timestamp: 2000-01-23T04:56:07.000+00:00
+          Health: null
+          HealthRollup: null
+          Oem:
+            key: ""
+          State: Enabled
+        UefiDevicePath: UefiDevicePath
+      properties:
+        '@odata.context':
+          description: The OData description of a payload.
+          format: uri-reference
+          readOnly: true
+          type: string
+          x-longDescription: The value of this property shall be the context URL that
+            describes the resource according to OData-Protocol and shall be of the
+            form defined in the Redfish specification.
+        '@odata.etag':
+          description: The current ETag of the resource.
+          readOnly: true
+          type: string
+          x-longDescription: The value of this property shall be a string that is
+            defined by the ETag HTTP header definition in RFC7232.
+        '@odata.id':
+          description: The unique identifier for a resource.
+          format: uri-reference
+          readOnly: true
+          type: string
+          x-longDescription: The value of this property shall be the unique identifier
+            for the resource and it shall be of the form defined in the Redfish specification.
+        '@odata.type':
+          description: The type of a resource.
+          readOnly: true
+          type: string
+          x-longDescription: The value of this property shall be a URI fragment that
+            specifies the type of the resource and it shall be of the form defined
+            in the Redfish specification.
+        Actions:
+          $ref: "#/components/schemas/SimpleStorage_v1_3_1_Actions"
+        Description:
+          description: The description of this resource.  Used for commonality in
+            the schema definitions.
+          type: string
+          x-longDescription: This property shall contain the description of this resource.  The
+            value shall conform with the 'Description' clause of the Redfish Specification.
+        Devices:
+          description: The storage devices.
+          items:
+            $ref: "#/components/schemas/SimpleStorage_v1_3_1_Device"
+          type: array
+          x-longDescription: This property shall contain a list of storage devices
+            related to this Resource.
+        Id:
+          allOf:
+          - $ref: "#/components/schemas/Resource_Id"
+          readOnly: true
+        Links:
+          $ref: "#/components/schemas/SimpleStorage_v1_3_1_Links"
+        Name:
+          allOf:
+          - $ref: "#/components/schemas/Resource_Name"
+          readOnly: true
+        Oem:
+          additionalProperties: true
+          description: The OEM extension.
+          properties: {}
+          type: object
+          x-longDescription: This object represents the OEM properties.  The resource
+            values shall comply with the Redfish Specification-described requirements.
+          x-patternProperties:
+            ^([a-zA-Z_][a-zA-Z0-9_]*)?@(odata|Redfish|Message)\.[a-zA-Z_][a-zA-Z0-9_]*$:
+              description: This property shall specify a valid odata or Redfish property.
+            ^[A-Za-z0-9_]+$:
+              $ref: "#/components/schemas/Resource_OemObject"
+        Status:
+          $ref: "#/components/schemas/Resource_Status"
+        UefiDevicePath:
+          description: The UEFI device path to access this storage controller.
+          nullable: true
+          readOnly: true
+          type: string
+          x-longDescription: This property shall contain the UEFI device path that
+            identifies and locates the specific storage controller.
+      required:
+      - '@odata.id'
+      - '@odata.type'
+      - Id
+      - Name
+      type: object
+      x-longDescription: This Resource contains a storage controller and its directly-attached
+        devices.
+      x-patternProperties:
+        ^([a-zA-Z_][a-zA-Z0-9_]*)?@(odata|Redfish|Message)\.[a-zA-Z_][a-zA-Z0-9_]*$:
+          description: This property shall specify a valid odata or Redfish property.
+    SimpleStorage_v1_3_1_Actions:
+      additionalProperties: false
+      description: The available actions for this Resource.
+      example:
+        Oem:
+          key: ""
+      properties:
+        Oem:
+          additionalProperties: true
+          description: The available OEM-specific actions for this Resource.
+          properties: {}
+          type: object
+          x-longDescription: This type shall contain the available OEM-specific actions
+            for this Resource.
+          x-patternProperties:
+            ^([a-zA-Z_][a-zA-Z0-9_]*)?@(odata|Redfish|Message)\.[a-zA-Z_][a-zA-Z0-9_]*$:
+              description: This property shall specify a valid odata or Redfish property.
+      type: object
+      x-longDescription: This type shall contain the available actions for this Resource.
+      x-patternProperties:
+        ^([a-zA-Z_][a-zA-Z0-9_]*)?@(odata|Redfish|Message)\.[a-zA-Z_][a-zA-Z0-9_]*$:
+          description: This property shall specify a valid odata or Redfish property.
+    SimpleStorage_v1_3_1_OemActions:
+      additionalProperties: true
+      description: The available OEM-specific actions for this Resource.
+      properties: {}
+      type: object
+      x-longDescription: This type shall contain the available OEM-specific actions
+        for this Resource.
+      x-patternProperties:
+        ^([a-zA-Z_][a-zA-Z0-9_]*)?@(odata|Redfish|Message)\.[a-zA-Z_][a-zA-Z0-9_]*$:
+          description: This property shall specify a valid odata or Redfish property.
+    SimpleStorage_v1_3_1_Device:
+      additionalProperties: false
+      description: "A storage device, such as a disk drive or optical media device."
+      example:
+        CapacityBytes: 0
+        Manufacturer: Manufacturer
+        Model: Model
+        Name: Name
+        Oem:
+          key: ""
+        Status:
+          Conditions:
+          - LogEntry:
+              '@odata.id': '@odata.id'
+            Message: Message
+            MessageArgs:
+            - MessageArgs
+            - MessageArgs
+            MessageId: MessageId
+            OriginOfCondition:
+              '@odata.id': '@odata.id'
+            Resolution: Resolution
+            ResolutionSteps:
+            - null
+            - null
+            Severity: OK
+            Timestamp: 2000-01-23T04:56:07.000+00:00
+          - LogEntry:
+              '@odata.id': '@odata.id'
+            Message: Message
+            MessageArgs:
+            - MessageArgs
+            - MessageArgs
+            MessageId: MessageId
+            OriginOfCondition:
+              '@odata.id': '@odata.id'
+            Resolution: Resolution
+            ResolutionSteps:
+            - null
+            - null
+            Severity: OK
+            Timestamp: 2000-01-23T04:56:07.000+00:00
+          Health: null
+          HealthRollup: null
+          Oem:
+            key: ""
+          State: Enabled
+      properties:
+        CapacityBytes:
+          description: "The size, in bytes, of the storage device."
+          format: int64
+          minimum: 0
+          nullable: true
+          readOnly: true
+          type: integer
+          x-longDescription: "This property shall represent the size, in bytes, of\
+            \ the storage device."
+          x-units: By
+          x-versionAdded: v1_1_0
+        Manufacturer:
+          description: The name of the manufacturer of this device.
+          nullable: true
+          readOnly: true
+          type: string
+          x-longDescription: This property shall indicate the name of the manufacturer
+            of this storage device.
+        Model:
+          description: The product model number of this device.
+          nullable: true
+          readOnly: true
+          type: string
+          x-longDescription: This property shall indicate the model information as
+            provided by the manufacturer of this storage device.
+        Name:
+          description: The name of the Resource or array member.
+          readOnly: true
+          type: string
+          x-longDescription: This object represents the name of this Resource or array
+            member.  The Resource values shall comply with the Redfish Specification-described
+            requirements.  This string value shall be of the 'Name' reserved word
+            format.
+        Oem:
+          additionalProperties: true
+          description: The OEM extension.
+          properties: {}
+          type: object
+          x-longDescription: This object represents the OEM properties.  The resource
+            values shall comply with the Redfish Specification-described requirements.
+          x-patternProperties:
+            ^([a-zA-Z_][a-zA-Z0-9_]*)?@(odata|Redfish|Message)\.[a-zA-Z_][a-zA-Z0-9_]*$:
+              description: This property shall specify a valid odata or Redfish property.
+            ^[A-Za-z0-9_]+$:
+              $ref: "#/components/schemas/Resource_OemObject"
+        Status:
+          $ref: "#/components/schemas/Resource_Status"
+      required:
+      - Name
+      type: object
+      x-longDescription: This type shall describe a storage device visible to simple
+        storage.
+      x-patternProperties:
+        ^([a-zA-Z_][a-zA-Z0-9_]*)?@(odata|Redfish|Message)\.[a-zA-Z_][a-zA-Z0-9_]*$:
+          description: This property shall specify a valid odata or Redfish property.
+    SimpleStorage_v1_3_1_Links:
+      additionalProperties: false
+      description: The links to other Resources that are related to this Resource.
+      example:
+        Chassis:
+          '@odata.id': '@odata.id'
+        Oem:
+          key: ""
+        Storage:
+          '@odata.id': '@odata.id'
+      properties:
+        Chassis:
+          $ref: "#/components/schemas/odata-v4_idRef"
+        Oem:
+          additionalProperties: true
+          description: The OEM extension.
+          properties: {}
+          type: object
+          x-longDescription: This object represents the OEM properties.  The resource
+            values shall comply with the Redfish Specification-described requirements.
+          x-patternProperties:
+            ^([a-zA-Z_][a-zA-Z0-9_]*)?@(odata|Redfish|Message)\.[a-zA-Z_][a-zA-Z0-9_]*$:
+              description: This property shall specify a valid odata or Redfish property.
+            ^[A-Za-z0-9_]+$:
+              $ref: "#/components/schemas/Resource_OemObject"
+        Storage:
+          $ref: "#/components/schemas/odata-v4_idRef"
+      type: object
+      x-longDescription: The Redfish Specification-described type shall contain links
+        to Resources related to but not subordinate to this Resource.
+      x-patternProperties:
+        ^([a-zA-Z_][a-zA-Z0-9_]*)?@(odata|Redfish|Message)\.[a-zA-Z_][a-zA-Z0-9_]*$:
+          description: This property shall specify a valid odata or Redfish property.
     Message_v1_2_0_Message:
       additionalProperties: false
       description: The message that the Redfish service returns.
