@@ -33,6 +33,7 @@ development environments, and demos, which saves hardware and shortens bring-up 
 - **Declarative API**: create a `VirtualMachineBMC` custom resource and the controller manages the BMC lifecycle.
 - **IPMI**: power on, off, soft, cycle, and reset, plus boot device selection (PXE, disk, CD-ROM) through `ipmitool` and other IPMI clients.
 - **Redfish**: service root, `ComputerSystem` power actions, boot source override (`Once`/`Continuous`, `Legacy`/`UEFI`), and session or Basic authentication.
+- **Redfish system information**: report VM power state, CPU topology, guest memory, guest-agent OS and kernel details, and disk inventory through `SimpleStorage`.
 - **Redfish virtual media**: insert and eject ISO images. They are imported through [CDI](https://github.com/kubevirt/containerized-data-importer) with a configurable StorageClass, volume mode, and TLS trust.
 - **One-shot boot overrides**: the VM's original boot order is captured and restored after a one-time boot, matching real BMC behavior.
 - **Kubernetes-native credentials and exposure**: credentials come from a Kubernetes `Secret`. The BMC endpoint is exposed as a `ClusterIP`, `NodePort`, or `LoadBalancer` Service.
