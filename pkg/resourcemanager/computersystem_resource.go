@@ -3,6 +3,9 @@ package resourcemanager
 import (
 	"fmt"
 
+	corev1 "k8s.io/api/core/v1"
+	k8sresource "k8s.io/apimachinery/pkg/api/resource"
+	kubevirtv1 "kubevirt.io/api/core/v1"
 	"kubevirt.io/kubevirtbmc/pkg/generated/redfish/server"
 	"kubevirt.io/kubevirtbmc/pkg/util"
 )
@@ -11,8 +14,10 @@ type ComputerSystemInterface interface {
 	OdataInterface
 
 	Id() string
+	Clone() ComputerSystemInterface
 	GetPowerState() server.ResourcePowerState
 	SetPowerState(powerState server.ResourcePowerState)
+	SetHardwareSummary(domain *kubevirtv1.DomainSpec)
 	SetBootOverride(BootDevice, OverrideMode)
 	SetFirmwareMode(FirmwareMode)
 	ClearBootOverride()
@@ -102,15 +107,13 @@ func NewComputerSystem(id, name, uuid, serial string, powerState server.Resource
 			FunctionEnabled: util.Ptr(false),
 		},
 		MemorySummary: server.ComputerSystemV1220MemorySummary{
-			Status:               server.ResourceStatus{},
-			TotalSystemMemoryGiB: util.Ptr(float32(0)),
+			Status: server.ResourceStatus{},
 		},
 		NetworkInterfaces: server.OdataV4IdRef{
 			OdataId: fmt.Sprintf("/redfish/v1/Systems/%s/NetworkInterfaces", id),
 		},
 		ProcessorSummary: server.ComputerSystemV1220ProcessorSummary{
 			Status: server.ResourceStatus{},
-			Count:  util.Ptr(int64(0)),
 		},
 		SimpleStorage: server.OdataV4IdRef{
 			OdataId: fmt.Sprintf("/redfish/v1/Systems/%s/SimpleStorage", id),
@@ -125,6 +128,11 @@ func NewComputerSystem(id, name, uuid, serial string, powerState server.Resource
 
 func (a *ComputerSystemAdapter) Id() string {
 	return a.computerSystem.Id
+}
+
+func (a *ComputerSystemAdapter) Clone() ComputerSystemInterface {
+	snapshot := *a.computerSystem
+	return &ComputerSystemAdapter{computerSystem: &snapshot}
 }
 
 func (a *ComputerSystemAdapter) OdataId() string {
@@ -153,6 +161,80 @@ func (a *ComputerSystemAdapter) GetPowerState() server.ResourcePowerState {
 
 func (a *ComputerSystemAdapter) SetPowerState(powerState server.ResourcePowerState) {
 	a.computerSystem.PowerState = powerState
+}
+
+func (a *ComputerSystemAdapter) SetHardwareSummary(domain *kubevirtv1.DomainSpec) {
+	a.computerSystem.ProcessorSummary = processorSummary(domain)
+	a.computerSystem.MemorySummary = memorySummary(domain)
+}
+
+func processorSummary(domain *kubevirtv1.DomainSpec) server.ComputerSystemV1220ProcessorSummary {
+	summary := server.ComputerSystemV1220ProcessorSummary{Status: server.ResourceStatus{}}
+	if domain == nil {
+		return summary
+	}
+
+	sockets, cores, threads := uint32(1), uint32(1), uint32(1)
+	cpu := domain.CPU
+	if cpu != nil {
+		if cpu.Sockets != 0 {
+			sockets = cpu.Sockets
+		}
+		if cpu.Cores != 0 {
+			cores = cpu.Cores
+		}
+		if cpu.Threads != 0 {
+			threads = cpu.Threads
+		}
+	}
+
+	// Match KubeVirt's runtime topology fallback: a wholly unset topology
+	// derives sockets from CPU limits before requests.
+	if cpu == nil || (cpu.Sockets == 0 && cpu.Cores == 0 && cpu.Threads == 0) {
+		if limit, ok := domain.Resources.Limits[corev1.ResourceCPU]; ok {
+			sockets = uint32(limit.Value())
+		} else if request, ok := domain.Resources.Requests[corev1.ResourceCPU]; ok {
+			sockets = uint32(request.Value())
+		}
+	}
+
+	socketCount := int64(sockets)
+	coreCount := socketCount * int64(cores)
+	summary.Count = util.Ptr(socketCount)
+	summary.CoreCount = util.Ptr(coreCount)
+	summary.LogicalProcessorCount = util.Ptr(coreCount * int64(threads))
+	summary.ThreadingEnabled = threads > 1
+	if cpu != nil && cpu.Model != "" {
+		summary.Model = util.Ptr(cpu.Model)
+	}
+	return summary
+}
+
+func memorySummary(domain *kubevirtv1.DomainSpec) server.ComputerSystemV1220MemorySummary {
+	summary := server.ComputerSystemV1220MemorySummary{Status: server.ResourceStatus{}}
+	if domain == nil {
+		return summary
+	}
+
+	var quantity *k8sresource.Quantity
+	switch {
+	case domain.Memory != nil && domain.Memory.Guest != nil:
+		quantity = domain.Memory.Guest
+	case !domain.Resources.Requests.Memory().IsZero():
+		quantity = domain.Resources.Requests.Memory()
+	case !domain.Resources.Limits.Memory().IsZero():
+		quantity = domain.Resources.Limits.Memory()
+	case domain.Memory != nil && domain.Memory.Hugepages != nil:
+		size, err := k8sresource.ParseQuantity(domain.Memory.Hugepages.PageSize)
+		if err != nil {
+			return summary
+		}
+		quantity = &size
+	}
+	if quantity != nil {
+		summary.TotalSystemMemoryGiB = util.Ptr(float32(quantity.Value()) / (1 << 30))
+	}
+	return summary
 }
 
 func (a *ComputerSystemAdapter) SetBootOverride(device BootDevice, mode OverrideMode) {

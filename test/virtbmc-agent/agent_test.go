@@ -12,6 +12,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes"
 	kubevirtv1 "kubevirt.io/api/core/v1"
+	cdiv1 "kubevirt.io/containerized-data-importer-api/pkg/apis/core/v1beta1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	bmcv1 "kubevirt.io/kubevirtbmc/api/bmc/v1beta1"
@@ -194,12 +195,14 @@ var _ = Describe("Agent e2e", Ordered, func() {
 				_, _, err := testutil.RunIPMIInCluster(ctx, config, ns, ipmiReq("power", "off"))
 				Expect(err).NotTo(HaveOccurred())
 				waitForVMIDeleted(ctx, k8sClient, ns)
+				expectIPMIPowerState(ctx, config, ns, ipmiReq("power", "status"), "off")
 			})
 
 			It("should accept power on and VM is actually running", func() {
 				_, _, err := testutil.RunIPMIInCluster(ctx, config, ns, ipmiReq("power", "on"))
 				Expect(err).NotTo(HaveOccurred())
 				waitForVMIRunning(ctx, k8sClient, ns)
+				expectIPMIPowerState(ctx, config, ns, ipmiReq("power", "status"), "on")
 			})
 
 			It("should accept power cycle and VM is stopped then started again", func() {
@@ -843,14 +846,70 @@ var _ = Describe("Agent e2e", Ordered, func() {
 			})
 		})
 
+		Context("Hardware inventory", func() {
+			It("should report processor and memory summaries", func() {
+				var system computerSystemResponse
+				Expect(getRedfishJSON(ctx, config, ns, redfishSession("GET", "/Systems/1", ""), &system)).To(Succeed())
+				for field, actual := range map[string]*int64{
+					"Count":                 system.ProcessorSummary.Count,
+					"CoreCount":             system.ProcessorSummary.CoreCount,
+					"LogicalProcessorCount": system.ProcessorSummary.LogicalProcessorCount,
+				} {
+					Expect(actual).NotTo(BeNil(), field)
+					Expect(*actual).To(Equal(int64(1)), field)
+				}
+				Expect(system.MemorySummary.TotalSystemMemoryGiB).NotTo(BeNil())
+				Expect(*system.MemorySummary.TotalSystemMemoryGiB).To(Equal(float32(0.25)))
+			})
+
+			It("should report guest operating system information", func() {
+				vmi := &kubevirtv1.VirtualMachineInstance{}
+				Eventually(func(g Gomega) {
+					g.Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: ns, Name: agentVMName}, vmi)).To(Succeed())
+					info := vmi.Status.GuestOSInfo
+					expectedName := info.PrettyName
+					if expectedName == "" {
+						expectedName = info.Name
+					}
+					g.Expect(expectedName).NotTo(BeEmpty())
+
+					var os operatingSystemResponse
+					g.Expect(getRedfishJSON(ctx, config, ns, redfishSession("GET", "/Systems/1/OperatingSystem", ""), &os)).To(Succeed())
+					g.Expect(os.Name).To(Equal(expectedName))
+					expectOptionalString(g, os.Kernel.Release, info.KernelRelease)
+					expectOptionalString(g, os.Kernel.Version, info.KernelVersion)
+					expectOptionalString(g, os.Kernel.Machine, info.Machine)
+				}, suiteInitTimeout, agentTestInterval).Should(Succeed())
+			})
+
+			It("should expose VM disks through SimpleStorage", func() {
+				var collection simpleStorageCollectionResponse
+				Expect(getRedfishJSON(ctx, config, ns, redfishSession("GET", "/Systems/1/SimpleStorage", ""), &collection)).To(Succeed())
+				Expect(collection.MembersodataCount).To(Equal(int64(1)))
+				Expect(collection.Members).To(HaveLen(1))
+				Expect(collection.Members[0].OdataId).To(Equal("/redfish/v1/Systems/1/SimpleStorage/1"))
+
+				var storage simpleStorageResponse
+				Expect(getRedfishJSON(ctx, config, ns, redfishSession("GET", "/Systems/1/SimpleStorage/1", ""), &storage)).To(Succeed())
+				Expect(storage.Devices).To(HaveLen(2))
+				containerDisk := findSimpleStorageDevice(storage.Devices, "containerdisk")
+				Expect(containerDisk).NotTo(BeNil())
+				Expect(containerDisk.CapacityBytes).To(BeNil())
+				Expect(containerDisk.Status.State).To(Equal("Enabled"))
+				Expect(findSimpleStorageDevice(storage.Devices, "cdrom")).To(BeNil())
+				implicitDisk := findSimpleStorageDevice(storage.Devices, "implicit-disk")
+				Expect(implicitDisk).NotTo(BeNil())
+				Expect(implicitDisk.CapacityBytes).NotTo(BeNil())
+				Expect(*implicitDisk.CapacityBytes).To(Equal(int64(16777216)))
+				Expect(implicitDisk.Status.State).To(Equal("Enabled"))
+			})
+		})
+
 		Context("Power management", func() {
 			It("should return system power state", func() {
-				out, err := testutil.RunCurlRedfish(ctx, config, ns, redfishSession("GET", "/Systems/1", ""))
-				Expect(err).NotTo(HaveOccurred())
-				Expect(out).To(SatisfyAny(
-					ContainSubstring("On"),
-					ContainSubstring("Off"),
-				))
+				var system computerSystemResponse
+				Expect(getRedfishJSON(ctx, config, ns, redfishSession("GET", "/Systems/1", ""), &system)).To(Succeed())
+				Expect(system.PowerState).To(SatisfyAny(Equal("On"), Equal("Off")))
 			})
 
 			It("should advertise supported reset action values", func() {
@@ -868,12 +927,14 @@ var _ = Describe("Agent e2e", Ordered, func() {
 				_, err := testutil.RunCurlRedfish(ctx, config, ns, redfishSession("POST", "/Systems/1/Actions/ComputerSystem.Reset", `{"ResetType":"GracefulShutdown"}`))
 				Expect(err).NotTo(HaveOccurred())
 				waitForVMIDeleted(ctx, k8sClient, ns)
+				expectRedfishPowerState(ctx, config, ns, redfishSession("GET", "/Systems/1", ""), "Off")
 			})
 
 			It("should accept power on reset action and VM is actually running", func() {
 				_, err := testutil.RunCurlRedfish(ctx, config, ns, redfishSession("POST", "/Systems/1/Actions/ComputerSystem.Reset", `{"ResetType":"On"}`))
 				Expect(err).NotTo(HaveOccurred())
 				waitForVMIRunning(ctx, k8sClient, ns)
+				expectRedfishPowerState(ctx, config, ns, redfishSession("GET", "/Systems/1", ""), "On")
 			})
 
 			It("should accept graceful restart action and VM is stopped then started again", func() {
@@ -892,12 +953,14 @@ var _ = Describe("Agent e2e", Ordered, func() {
 				_, err := testutil.RunCurlRedfish(ctx, config, ns, redfishSession("POST", "/Systems/1/Actions/ComputerSystem.Reset", `{"ResetType":"ForceOff"}`))
 				Expect(err).NotTo(HaveOccurred())
 				waitForVMIDeleted(ctx, k8sClient, ns)
+				expectRedfishPowerState(ctx, config, ns, redfishSession("GET", "/Systems/1", ""), "Off")
 			})
 
 			It("should accept power on reset action and VM is actually running", func() {
 				_, err := testutil.RunCurlRedfish(ctx, config, ns, redfishSession("POST", "/Systems/1/Actions/ComputerSystem.Reset", `{"ResetType":"On"}`))
 				Expect(err).NotTo(HaveOccurred())
 				waitForVMIRunning(ctx, k8sClient, ns)
+				expectRedfishPowerState(ctx, config, ns, redfishSession("GET", "/Systems/1", ""), "On")
 			})
 		})
 
@@ -1072,6 +1135,28 @@ var _ = Describe("Agent e2e", Ordered, func() {
 
 			It("should update the VM spec volume list after InsertMedia", func() {
 				verifyVMHasDataVolumeVolume(ctx, k8sClient, ns, agentVMName, agentVMName)
+			})
+
+			It("should keep installer optical media out of SimpleStorage", func() {
+				dv := &cdiv1.DataVolume{}
+				Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: ns, Name: agentVMName}, dv)).To(Succeed())
+				var requests corev1.ResourceList
+				switch {
+				case dv.Spec.Storage != nil:
+					requests = dv.Spec.Storage.Resources.Requests
+				case dv.Spec.PVC != nil:
+					requests = dv.Spec.PVC.Resources.Requests
+				}
+				quantity, ok := requests[corev1.ResourceStorage]
+				Expect(ok).To(BeTrue(), "inserted DataVolume should have a storage request")
+				expectedBytes := quantity.Value()
+				Expect(expectedBytes).To(BeNumerically(">", int64(4*1024*1024*1024)))
+
+				Eventually(func(g Gomega) {
+					var storage simpleStorageResponse
+					g.Expect(getRedfishJSON(ctx, config, ns, redfishSession("GET", "/Systems/1/SimpleStorage/1", ""), &storage)).To(Succeed())
+					g.Expect(findSimpleStorageDevice(storage.Devices, "cdrom")).To(BeNil())
+				}, agentTestTimeout, agentTestInterval).Should(Succeed())
 			})
 
 			It("should read back the inserted image", func() {

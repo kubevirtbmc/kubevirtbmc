@@ -23,6 +23,8 @@ PATCH /redfish/v1/Systems/{ComputerSystemId}
 POST /redfish/v1/Systems/{ComputerSystemId}/Actions/ComputerSystem.Reset
 POST /redfish/v1/Systems/{ComputerSystemId}/Actions/ComputerSystem.SetDefaultBootOrder
 GET /redfish/v1/Systems/{ComputerSystemId}/OperatingSystem
+GET /redfish/v1/Systems/{ComputerSystemId}/SimpleStorage
+GET /redfish/v1/Systems/{ComputerSystemId}/SimpleStorage/{SimpleStorageId}
 
 GET /redfish/v1/Managers
 GET /redfish/v1/Managers/{ManagerId}

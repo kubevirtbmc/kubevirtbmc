@@ -1,0 +1,164 @@
+components:
+  schemas:
+    SimpleStorage_v1_3_1_Actions:
+      additionalProperties: false
+      description: The available actions for this Resource.
+      properties:
+        Oem:
+          $ref: '#/components/schemas/SimpleStorage_v1_3_1_OemActions'
+          description: The available OEM-specific actions for this Resource.
+          x-longDescription: This property shall contain the available OEM-specific actions for this Resource.
+          x-versionAdded: v1_2_0
+      type: object
+      x-longDescription: This type shall contain the available actions for this Resource.
+      x-patternProperties:
+        ^([a-zA-Z_][a-zA-Z0-9_]*)?@(odata|Redfish|Message)\.[a-zA-Z_][a-zA-Z0-9_]*$:
+          description: This property shall specify a valid odata or Redfish property.
+    SimpleStorage_v1_3_1_Device:
+      additionalProperties: false
+      description: A storage device, such as a disk drive or optical media device.
+      properties:
+        CapacityBytes:
+          description: The size, in bytes, of the storage device.
+          format: int64
+          minimum: 0
+          nullable: true
+          readOnly: true
+          type: integer
+          x-longDescription: This property shall represent the size, in bytes, of the storage device.
+          x-units: By
+          x-versionAdded: v1_1_0
+        Manufacturer:
+          description: The name of the manufacturer of this device.
+          nullable: true
+          readOnly: true
+          type: string
+          x-longDescription: This property shall indicate the name of the manufacturer of this storage device.
+        Model:
+          description: The product model number of this device.
+          nullable: true
+          readOnly: true
+          type: string
+          x-longDescription: This property shall indicate the model information as provided by the manufacturer of this storage device.
+        Name:
+          description: The name of the Resource or array member.
+          readOnly: true
+          type: string
+          x-longDescription: This object represents the name of this Resource or array member.  The Resource values shall comply with the Redfish Specification-described requirements.  This string value shall be of the 'Name' reserved word format.
+        Oem:
+          $ref: ./Resource.yaml#/components/schemas/Resource_Oem
+          description: The OEM extension property.
+          x-longDescription: This property shall contain the OEM extensions.  All values for properties contained in this object shall conform to the Redfish Specification-described requirements.
+        Status:
+          $ref: ./Resource.yaml#/components/schemas/Resource_Status
+          description: The status and health of the Resource and its subordinate or dependent Resources.
+          x-longDescription: This property shall contain any status or health properties of the Resource.
+      required:
+        - Name
+      type: object
+      x-longDescription: This type shall describe a storage device visible to simple storage.
+      x-patternProperties:
+        ^([a-zA-Z_][a-zA-Z0-9_]*)?@(odata|Redfish|Message)\.[a-zA-Z_][a-zA-Z0-9_]*$:
+          description: This property shall specify a valid odata or Redfish property.
+    SimpleStorage_v1_3_1_Links:
+      additionalProperties: false
+      description: The links to other Resources that are related to this Resource.
+      properties:
+        Chassis:
+          $ref: ./odata-v4.yaml#/components/schemas/odata-v4_idRef
+          description: The link to the chassis that contains this simple storage.
+          readOnly: true
+          x-longDescription: This property shall contain a link to a Resource of type Chassis that represents the physical container associated with this Resource.
+          x-versionAdded: v1_2_0
+        Oem:
+          $ref: ./Resource.yaml#/components/schemas/Resource_Oem
+          description: The OEM extension property.
+          x-longDescription: This property shall contain the OEM extensions.  All values for properties contained in this object shall conform to the Redfish Specification-described requirements.
+        Storage:
+          $ref: ./odata-v4.yaml#/components/schemas/odata-v4_idRef
+          description: The link to the storage instance that corresponds to this simple storage.
+          readOnly: true
+          x-longDescription: This property shall contain a link to a Resource of type Storage that represents the same storage subsystem as this Resource.
+          x-versionAdded: v1_3_0
+      type: object
+      x-longDescription: The Redfish Specification-described type shall contain links to Resources related to but not subordinate to this Resource.
+      x-patternProperties:
+        ^([a-zA-Z_][a-zA-Z0-9_]*)?@(odata|Redfish|Message)\.[a-zA-Z_][a-zA-Z0-9_]*$:
+          description: This property shall specify a valid odata or Redfish property.
+    SimpleStorage_v1_3_1_OemActions:
+      additionalProperties: true
+      description: The available OEM-specific actions for this Resource.
+      properties: {}
+      type: object
+      x-longDescription: This type shall contain the available OEM-specific actions for this Resource.
+      x-patternProperties:
+        ^([a-zA-Z_][a-zA-Z0-9_]*)?@(odata|Redfish|Message)\.[a-zA-Z_][a-zA-Z0-9_]*$:
+          description: This property shall specify a valid odata or Redfish property.
+    SimpleStorage_v1_3_1_SimpleStorage:
+      additionalProperties: false
+      description: The SimpleStorage schema represents the properties of a storage controller and its directly-attached devices.
+      properties:
+        '@odata.context':
+          $ref: ./odata-v4.yaml#/components/schemas/odata-v4_context
+        '@odata.etag':
+          $ref: ./odata-v4.yaml#/components/schemas/odata-v4_etag
+        '@odata.id':
+          $ref: ./odata-v4.yaml#/components/schemas/odata-v4_id
+        '@odata.type':
+          $ref: ./odata-v4.yaml#/components/schemas/odata-v4_type
+        Actions:
+          $ref: '#/components/schemas/SimpleStorage_v1_3_1_Actions'
+          description: The available actions for this Resource.
+          x-longDescription: This property shall contain the available actions for this Resource.
+          x-versionAdded: v1_2_0
+        Description:
+          $ref: ./Resource.yaml#/components/schemas/Resource_Description
+          nullable: true
+          readOnly: true
+        Devices:
+          description: The storage devices.
+          items:
+            $ref: '#/components/schemas/SimpleStorage_v1_3_1_Device'
+          type: array
+          x-longDescription: This property shall contain a list of storage devices related to this Resource.
+        Id:
+          allOf:
+            - $ref: ./Resource.yaml#/components/schemas/Resource_Id
+          readOnly: true
+        Links:
+          $ref: '#/components/schemas/SimpleStorage_v1_3_1_Links'
+          description: The links to other Resources that are related to this Resource.
+          x-longDescription: The Redfish Specification-described Links Property shall contain links to Resources related to but not subordinate to this Resource.
+          x-versionAdded: v1_2_0
+        Name:
+          allOf:
+            - $ref: ./Resource.yaml#/components/schemas/Resource_Name
+          readOnly: true
+        Oem:
+          $ref: ./Resource.yaml#/components/schemas/Resource_Oem
+          description: The OEM extension property.
+          x-longDescription: This property shall contain the OEM extensions.  All values for properties that this object contains shall conform to the Redfish Specification-described requirements.
+        Status:
+          $ref: ./Resource.yaml#/components/schemas/Resource_Status
+          description: The status and health of the Resource and its subordinate or dependent Resources.
+          x-longDescription: This property shall contain any status or health properties of the Resource.
+        UefiDevicePath:
+          description: The UEFI device path to access this storage controller.
+          nullable: true
+          readOnly: true
+          type: string
+          x-longDescription: This property shall contain the UEFI device path that identifies and locates the specific storage controller.
+      required:
+        - '@odata.id'
+        - '@odata.type'
+        - Id
+        - Name
+      type: object
+      x-longDescription: This Resource contains a storage controller and its directly-attached devices.
+      x-patternProperties:
+        ^([a-zA-Z_][a-zA-Z0-9_]*)?@(odata|Redfish|Message)\.[a-zA-Z_][a-zA-Z0-9_]*$:
+          description: This property shall specify a valid odata or Redfish property.
+title: '#SimpleStorage.v1_3_1.SimpleStorage'
+x-copyright: Copyright 2014-2020 DMTF. For the full DMTF copyright policy, see http://www.dmtf.org/about/policies/copyright
+x-owningEntity: DMTF
+x-release: '2020.3'

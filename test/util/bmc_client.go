@@ -113,6 +113,9 @@ func RunCurlOverMultusNetwork(ctx context.Context, cfg *rest.Config, namespace, 
 		ContainerName: "curl",
 		Command:       append([]string{"curl"}, args...),
 	})
+	if traceErr := appendBMCTrace("redfish", namespace, append([]string{"curl"}, args...), stdout, stderr, err); traceErr != nil && err == nil {
+		err = traceErr
+	}
 	if err != nil {
 		return stdout, fmt.Errorf("%w; stderr: %s", err, stderr)
 	}
@@ -207,7 +210,10 @@ func RunCurlRedfish(ctx context.Context, cfg *rest.Config, namespace string, r R
 	}
 	args = append(args, url)
 
-	out, _, err := RunCurlInCluster(ctx, cfg, namespace, args...)
+	out, stderr, err := RunCurlInCluster(ctx, cfg, namespace, args...)
+	if traceErr := appendBMCTrace("redfish", namespace, redfishTraceCommand(r, url), out, stderr, err, r.Password, r.XAuthToken); traceErr != nil && err == nil {
+		err = traceErr
+	}
 	return out, err
 }
 
@@ -268,11 +274,15 @@ func RunIPMIInClusterTimed(ctx context.Context, cfg *rest.Config, namespace stri
 		return "", "", 0, err
 	}
 	start := time.Now()
+	command := BuildIPMICommand(r)
 	stdout, stderr, err = ExecInPod(ctx, cfg, clientset, ExecOptions{
 		Namespace:     namespace,
 		PodName:       IPMIToolPodName,
 		ContainerName: "ipmitool",
-		Command:       BuildIPMICommand(r),
+		Command:       command,
 	})
+	if traceErr := appendBMCTrace("ipmi", namespace, ipmiTraceCommand(r), stdout, stderr, err, r.Password); traceErr != nil && err == nil {
+		err = traceErr
+	}
 	return stdout, stderr, time.Since(start), err
 }

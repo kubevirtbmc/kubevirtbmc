@@ -15,6 +15,7 @@ import (
 
 	gomock "go.uber.org/mock/gomock"
 	v1beta1 "kubevirt.io/kubevirtbmc/api/bmc/v1beta1"
+	server "kubevirt.io/kubevirtbmc/pkg/generated/redfish/server"
 )
 
 // MockResourceManager is a mock of ResourceManager interface.
@@ -157,6 +158,21 @@ func (mr *MockResourceManagerMockRecorder) GetManager(ctx any) *gomock.Call {
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetManager", reflect.TypeOf((*MockResourceManager)(nil).GetManager), ctx)
 }
 
+// GetOperatingSystem mocks base method.
+func (m *MockResourceManager) GetOperatingSystem(ctx context.Context) (*server.OperatingSystemV101OperatingSystem, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "GetOperatingSystem", ctx)
+	ret0, _ := ret[0].(*server.OperatingSystemV101OperatingSystem)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// GetOperatingSystem indicates an expected call of GetOperatingSystem.
+func (mr *MockResourceManagerMockRecorder) GetOperatingSystem(ctx any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetOperatingSystem", reflect.TypeOf((*MockResourceManager)(nil).GetOperatingSystem), ctx)
+}
+
 // GetPowerStatus mocks base method.
 func (m *MockResourceManager) GetPowerStatus(ctx context.Context) (bool, error) {
 	m.ctrl.T.Helper()
@@ -170,6 +186,21 @@ func (m *MockResourceManager) GetPowerStatus(ctx context.Context) (bool, error) 
 func (mr *MockResourceManagerMockRecorder) GetPowerStatus(ctx any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetPowerStatus", reflect.TypeOf((*MockResourceManager)(nil).GetPowerStatus), ctx)
+}
+
+// GetSimpleStorage mocks base method.
+func (m *MockResourceManager) GetSimpleStorage(ctx context.Context) (*server.SimpleStorageV131SimpleStorage, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "GetSimpleStorage", ctx)
+	ret0, _ := ret[0].(*server.SimpleStorageV131SimpleStorage)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// GetSimpleStorage indicates an expected call of GetSimpleStorage.
+func (mr *MockResourceManagerMockRecorder) GetSimpleStorage(ctx any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetSimpleStorage", reflect.TypeOf((*MockResourceManager)(nil).GetSimpleStorage), ctx)
 }
 
 // GetSystemSerial mocks base method.
