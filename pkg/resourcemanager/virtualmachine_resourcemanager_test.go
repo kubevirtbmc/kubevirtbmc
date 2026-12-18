@@ -1000,6 +1000,46 @@ func TestVirtualMachineResourceManager_GetComputerSystemPowerState(t *testing.T)
 		{name: "running VM", printable: kubevirtv1.VirtualMachineStatusRunning, expected: server.RESOURCEPOWERSTATE_ON},
 		{name: "migrating VM remains on", printable: kubevirtv1.VirtualMachineStatusMigrating, expected: server.RESOURCEPOWERSTATE_ON},
 		{name: "stopped VM overrides stale ready status", printable: kubevirtv1.VirtualMachineStatusStopped, ready: true, expected: server.RESOURCEPOWERSTATE_OFF},
+		{
+			name:      "stopped Always VM with succeeded VMI is on between restarts (#342)",
+			printable: kubevirtv1.VirtualMachineStatusStopped, runStrategy: kubevirtv1.RunStrategyAlways,
+			hasVMI: true, vmiPhase: kubevirtv1.Succeeded, expected: server.RESOURCEPOWERSTATE_ON,
+		},
+		{
+			name:      "stopped Always VM with failed VMI is on between restarts",
+			printable: kubevirtv1.VirtualMachineStatusStopped, runStrategy: kubevirtv1.RunStrategyAlways,
+			hasVMI: true, vmiPhase: kubevirtv1.Failed, expected: server.RESOURCEPOWERSTATE_ON,
+		},
+		{
+			name:      "stopped Always VM without VMI is off",
+			printable: kubevirtv1.VirtualMachineStatusStopped, runStrategy: kubevirtv1.RunStrategyAlways,
+			expected: server.RESOURCEPOWERSTATE_OFF,
+		},
+		{
+			name:      "stopped Halted VM with succeeded VMI stays off",
+			printable: kubevirtv1.VirtualMachineStatusStopped, runStrategy: kubevirtv1.RunStrategyHalted,
+			hasVMI: true, vmiPhase: kubevirtv1.Succeeded, expected: server.RESOURCEPOWERSTATE_OFF,
+		},
+		{
+			name:      "stopped RerunOnFailure VM with succeeded VMI stays off",
+			printable: kubevirtv1.VirtualMachineStatusStopped, runStrategy: kubevirtv1.RunStrategyRerunOnFailure,
+			hasVMI: true, vmiPhase: kubevirtv1.Succeeded, expected: server.RESOURCEPOWERSTATE_OFF,
+		},
+		{
+			name:      "stopped RerunOnFailure VM with failed VMI is on between restarts",
+			printable: kubevirtv1.VirtualMachineStatusStopped, runStrategy: kubevirtv1.RunStrategyRerunOnFailure,
+			hasVMI: true, vmiPhase: kubevirtv1.Failed, expected: server.RESOURCEPOWERSTATE_ON,
+		},
+		{
+			name:      "stopped Manual VM with succeeded VMI stays off",
+			printable: kubevirtv1.VirtualMachineStatusStopped, runStrategy: kubevirtv1.RunStrategyManual,
+			hasVMI: true, vmiPhase: kubevirtv1.Succeeded, expected: server.RESOURCEPOWERSTATE_OFF,
+		},
+		{
+			name:      "stopped Once VM with succeeded VMI stays off",
+			printable: kubevirtv1.VirtualMachineStatusStopped, runStrategy: kubevirtv1.RunStrategyOnce,
+			hasVMI: true, vmiPhase: kubevirtv1.Succeeded, expected: server.RESOURCEPOWERSTATE_OFF,
+		},
 		{name: "paused VM", printable: kubevirtv1.VirtualMachineStatusPaused, expected: server.RESOURCEPOWERSTATE_PAUSED},
 		{name: "starting VM", printable: kubevirtv1.VirtualMachineStatusStarting, expected: server.RESOURCEPOWERSTATE_POWERING_ON},
 		{name: "provisioning VM with start intent", printable: kubevirtv1.VirtualMachineStatusProvisioning, runStrategy: kubevirtv1.RunStrategyAlways, expected: server.RESOURCEPOWERSTATE_POWERING_ON},
@@ -1368,6 +1408,46 @@ func TestVirtualMachineResourceManager_GetPowerStatus(t *testing.T) {
 		{name: "migrating VM remains on", printable: kubevirtv1.VirtualMachineStatusMigrating, expect: true},
 		{name: "stopped VM overrides stale ready", printable: kubevirtv1.VirtualMachineStatusStopped, ready: true, expect: false},
 		{
+			name:      "stopped Always VM with succeeded VMI is on between restarts (#342)",
+			printable: kubevirtv1.VirtualMachineStatusStopped, runStrategy: kubevirtv1.RunStrategyAlways,
+			hasVMI: true, vmiPhase: kubevirtv1.Succeeded, expect: true,
+		},
+		{
+			name:      "stopped Always VM with failed VMI is on between restarts",
+			printable: kubevirtv1.VirtualMachineStatusStopped, runStrategy: kubevirtv1.RunStrategyAlways,
+			hasVMI: true, vmiPhase: kubevirtv1.Failed, expect: true,
+		},
+		{
+			name:      "stopped Always VM without VMI is off",
+			printable: kubevirtv1.VirtualMachineStatusStopped, runStrategy: kubevirtv1.RunStrategyAlways,
+			expect: false,
+		},
+		{
+			name:      "stopped Halted VM with succeeded VMI stays off",
+			printable: kubevirtv1.VirtualMachineStatusStopped, runStrategy: kubevirtv1.RunStrategyHalted,
+			hasVMI: true, vmiPhase: kubevirtv1.Succeeded, expect: false,
+		},
+		{
+			name:      "stopped RerunOnFailure VM with succeeded VMI stays off",
+			printable: kubevirtv1.VirtualMachineStatusStopped, runStrategy: kubevirtv1.RunStrategyRerunOnFailure,
+			hasVMI: true, vmiPhase: kubevirtv1.Succeeded, expect: false,
+		},
+		{
+			name:      "stopped RerunOnFailure VM with failed VMI is on between restarts",
+			printable: kubevirtv1.VirtualMachineStatusStopped, runStrategy: kubevirtv1.RunStrategyRerunOnFailure,
+			hasVMI: true, vmiPhase: kubevirtv1.Failed, expect: true,
+		},
+		{
+			name:      "stopped Manual VM with succeeded VMI stays off",
+			printable: kubevirtv1.VirtualMachineStatusStopped, runStrategy: kubevirtv1.RunStrategyManual,
+			hasVMI: true, vmiPhase: kubevirtv1.Succeeded, expect: false,
+		},
+		{
+			name:      "stopped Once VM with succeeded VMI stays off",
+			printable: kubevirtv1.VirtualMachineStatusStopped, runStrategy: kubevirtv1.RunStrategyOnce,
+			hasVMI: true, vmiPhase: kubevirtv1.Succeeded, expect: false,
+		},
+		{
 			name: "starting VM with running VMI is already on", printable: kubevirtv1.VirtualMachineStatusStarting,
 			hasVMI: true, vmiPhase: kubevirtv1.Running, expect: true,
 		},
@@ -1427,6 +1507,9 @@ func TestVirtualMachineResourceManager_GetPowerStatus(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			vm := builder.NewVirtualMachineBuilder(testNamespace, testVMName).Ready(tc.ready).Build()
 			vm.Status.PrintableStatus = tc.printable
+			if tc.runStrategy != "" {
+				vm.Spec.RunStrategy = &tc.runStrategy
+			}
 			objects := []runtime.Object{vm}
 			if tc.hasVMI {
 				objects = append(objects, &kubevirtv1.VirtualMachineInstance{
