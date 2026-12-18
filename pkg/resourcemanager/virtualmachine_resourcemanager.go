@@ -138,7 +138,7 @@ func (m *VirtualMachineResourceManager) Initialize(ctx context.Context, namespac
 		util.SystemName(vm.Namespace, vm.Name),
 		m.systemUUID,
 		m.systemSerial,
-		powerStateMap[vm.Status.Ready],
+		powerStateMap[isPoweredOn(vm)],
 	)
 
 	// Initialize manager
@@ -174,12 +174,7 @@ func (m *VirtualMachineResourceManager) GetComputerSystem(ctx context.Context) (
 		return nil, err
 	}
 
-	switch vm.Status.Ready {
-	case true:
-		m.computerSystem.SetPowerState(server.RESOURCEPOWERSTATE_ON)
-	case false:
-		m.computerSystem.SetPowerState(server.RESOURCEPOWERSTATE_OFF)
-	}
+	m.computerSystem.SetPowerState(powerStateMap[isPoweredOn(vm)])
 
 	return m.computerSystem, nil
 }
@@ -499,7 +494,16 @@ func (m *VirtualMachineResourceManager) GetPowerStatus(ctx context.Context) (boo
 		return false, err
 	}
 
-	return vm.Status.Ready, nil
+	return isPoweredOn(vm), nil
+}
+
+// isPoweredOn reports whether the VM is ready, or not ready but restarted by KubeVirt on its own (RunStrategyAlways).
+func isPoweredOn(vm *kubevirtv1.VirtualMachine) bool {
+	if vm.Status.Ready {
+		return true
+	}
+	rs, err := vm.RunStrategy()
+	return err == nil && rs == kubevirtv1.RunStrategyAlways
 }
 
 // vmDesiresRunning reports whether the run strategy (Always/RerunOnFailure/
@@ -643,7 +647,9 @@ func (m *VirtualMachineResourceManager) ForcePowerCycle(ctx context.Context) err
 // outright: the caller asked for a reset, so which KubeVirt verb served it only
 // matters alongside the outcome of that request.
 func (m *VirtualMachineResourceManager) powerCycle(ctx context.Context, force bool) error {
-	isUp, err := m.GetPowerStatus(ctx)
+	// Not GetPowerStatus: it also reports a VM that is between two VMIs as on.
+	vm, err := m.virtClient.KubevirtV1().VirtualMachines(m.namespace).
+		Get(ctx, m.name, metav1.GetOptions{})
 	if err != nil {
 		return err
 	}
@@ -651,7 +657,7 @@ func (m *VirtualMachineResourceManager) powerCycle(ctx context.Context, force bo
 	if force {
 		opts.GracePeriodSeconds = ptr.To[int64](0)
 	}
-	if isUp {
+	if vm.Status.Ready {
 		return m.restartOrVerify(ctx, opts)
 	}
 	vmi, vmiErr := m.virtClient.KubevirtV1().VirtualMachineInstances(m.namespace).
@@ -695,7 +701,7 @@ func (m *VirtualMachineResourceManager) restartOrVerify(ctx context.Context, opt
 	if vmiErr == nil && !vmi.IsFinal() {
 		return &ErrRetryable{Err: err}
 	}
-	// VMI gone between GetPowerStatus and Restart: complete the cycle via PowerOn.
+	// VMI gone between the readiness check and Restart: complete the cycle via PowerOn.
 	accesslog.Record(ctx, logrus.Fields{"power_cycle": "power_on"})
 	return m.PowerOn(ctx)
 }

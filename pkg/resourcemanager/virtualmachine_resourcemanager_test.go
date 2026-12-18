@@ -977,45 +977,99 @@ func TestVirtualMachineResourceManager_InsertMedia(t *testing.T) {
 	}
 }
 
+// powerStateCases are shared by the IPMI (GetPowerStatus) and Redfish (GetComputerSystem) power state tests.
+var powerStateCases = []struct {
+	name   string
+	vm     *kubevirtv1.VirtualMachine
+	expect bool
+}{
+	{
+		name:   "Virtual machine is ready",
+		vm:     builder.NewVirtualMachineBuilder(testNamespace, testVMName).Ready(true).Build(),
+		expect: true,
+	},
+	{
+		name:   "Virtual machine is not ready",
+		vm:     builder.NewVirtualMachineBuilder(testNamespace, testVMName).Ready(false).Build(),
+		expect: false,
+	},
+	{
+		name: "Not ready with RunStrategy=Always → on (KubeVirt restarts it after a guest shutdown)",
+		vm: builder.NewVirtualMachineBuilder(testNamespace, testVMName).
+			Ready(false).
+			RunStrategy(kubevirtv1.RunStrategyAlways).
+			Build(),
+		expect: true,
+	},
+	{
+		name:   "Not ready with running=true → on (same as RunStrategy=Always)",
+		vm:     builder.NewVirtualMachineBuilder(testNamespace, testVMName).Ready(false).Running(true).Build(),
+		expect: true,
+	},
+	{
+		name: "Not ready with RunStrategy=Halted → off",
+		vm: builder.NewVirtualMachineBuilder(testNamespace, testVMName).
+			Ready(false).
+			RunStrategy(kubevirtv1.RunStrategyHalted).
+			Build(),
+		expect: false,
+	},
+	{
+		name: "Still ready with RunStrategy=Halted → on (power-off in progress)",
+		vm: builder.NewVirtualMachineBuilder(testNamespace, testVMName).
+			Ready(true).
+			RunStrategy(kubevirtv1.RunStrategyHalted).
+			Build(),
+		expect: true,
+	},
+	{
+		name: "Not ready with RunStrategy=Manual → off (a guest shutdown is final)",
+		vm: builder.NewVirtualMachineBuilder(testNamespace, testVMName).
+			Ready(false).
+			RunStrategy(kubevirtv1.RunStrategyManual).
+			Build(),
+		expect: false,
+	},
+	{
+		name: "Not ready with RunStrategy=RerunOnFailure → off (a guest shutdown is final)",
+		vm: builder.NewVirtualMachineBuilder(testNamespace, testVMName).
+			Ready(false).
+			RunStrategy(kubevirtv1.RunStrategyRerunOnFailure).
+			Build(),
+		expect: false,
+	},
+}
+
 func TestVirtualMachineResourceManager_GetPowerStatus(t *testing.T) {
-	testCases := []struct {
-		name        string
-		vm          *kubevirtv1.VirtualMachine
-		expect      bool
-		shouldError bool
-	}{
-		{
-			name:        "Virtual machine is ready",
-			vm:          builder.NewVirtualMachineBuilder(testNamespace, testVMName).Ready(true).Build(),
-			expect:      true,
-			shouldError: false,
-		},
-		{
-			name:        "Virtual machine is not ready",
-			vm:          builder.NewVirtualMachineBuilder(testNamespace, testVMName).Ready(false).Build(),
-			expect:      false,
-			shouldError: false,
-		},
-	}
-
-	for _, tc := range testCases {
+	for _, tc := range powerStateCases {
 		t.Run(tc.name, func(t *testing.T) {
-			fakeVirtClient := kubevirtfake.NewSimpleClientset(tc.vm)
-
 			vmrm := &VirtualMachineResourceManager{
-				virtClient: fakeVirtClient,
+				virtClient: kubevirtfake.NewSimpleClientset(tc.vm),
 				namespace:  testNamespace,
 				name:       testVMName,
 			}
 
 			status, err := vmrm.GetPowerStatus(context.Background())
-			if tc.shouldError {
-				require.Error(t, err)
-				return
-			}
-
 			require.NoError(t, err)
 			require.Equal(t, tc.expect, status)
+		})
+	}
+}
+
+func TestVirtualMachineResourceManager_GetComputerSystemPowerState(t *testing.T) {
+	for _, tc := range powerStateCases {
+		t.Run(tc.name, func(t *testing.T) {
+			// Start from the opposite state, so the test fails if it is not refreshed.
+			vmrm := &VirtualMachineResourceManager{
+				virtClient:     kubevirtfake.NewSimpleClientset(tc.vm),
+				namespace:      testNamespace,
+				name:           testVMName,
+				computerSystem: NewComputerSystem("1", testVMName, "", "", powerStateMap[!tc.expect]),
+			}
+
+			cs, err := vmrm.GetComputerSystem(context.Background())
+			require.NoError(t, err)
+			require.Equal(t, powerStateMap[tc.expect], cs.GetPowerState())
 		})
 	}
 }
