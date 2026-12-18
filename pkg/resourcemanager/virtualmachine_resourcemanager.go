@@ -139,7 +139,7 @@ func (m *VirtualMachineResourceManager) Initialize(ctx context.Context, namespac
 		util.SystemName(vm.Namespace, vm.Name),
 		m.systemUUID,
 		m.systemSerial,
-		powerStateMap[isPoweredOn(vm)],
+		powerStateMap[vm.Status.Ready],
 	)
 
 	// Initialize manager
@@ -227,6 +227,9 @@ func (m *VirtualMachineResourceManager) getComputerSystemPowerState(
 	case kubevirtv1.VirtualMachineStatusRunning, kubevirtv1.VirtualMachineStatusMigrating:
 		return server.RESOURCEPOWERSTATE_ON, nil
 	case kubevirtv1.VirtualMachineStatusStopped:
+		if vmiRestartExpected(vm, vmi) {
+			return server.RESOURCEPOWERSTATE_ON, nil
+		}
 		return server.RESOURCEPOWERSTATE_OFF, nil
 	case kubevirtv1.VirtualMachineStatusPaused:
 		return server.RESOURCEPOWERSTATE_PAUSED, nil
@@ -286,6 +289,30 @@ func (m *VirtualMachineResourceManager) getComputerSystemPowerState(
 		return server.RESOURCEPOWERSTATE_OFF, nil
 	default:
 		return "", nil
+	}
+}
+
+// vmiRestartExpected reports whether KubeVirt is about to replace a final VMI
+// with a new one: RunStrategyAlways always does, RunStrategyRerunOnFailure
+// only after a failure. The VM reads as Stopped in this window, but it is only
+// between two starts: reporting Off would tell clients there is nothing left
+// to power off, and KubeVirt would boot the VM again behind their back
+// (issue #342).
+func vmiRestartExpected(vm *kubevirtv1.VirtualMachine, vmi *kubevirtv1.VirtualMachineInstance) bool {
+	if vmi == nil || !vmi.IsFinal() {
+		return false
+	}
+	rs, err := vm.RunStrategy()
+	if err != nil {
+		return false
+	}
+	switch rs {
+	case kubevirtv1.RunStrategyAlways:
+		return true
+	case kubevirtv1.RunStrategyRerunOnFailure:
+		return vmi.Status.Phase == kubevirtv1.Failed
+	default:
+		return false
 	}
 }
 
@@ -601,7 +628,21 @@ func (m *VirtualMachineResourceManager) GetPowerStatus(ctx context.Context) (boo
 		kubevirtv1.VirtualMachineStatusMigrating:
 		return true, nil
 	case kubevirtv1.VirtualMachineStatusStopped:
-		return false, nil
+		// Only Always and RerunOnFailure can be between two starts; every
+		// other strategy stays off without spending a VMI read on it.
+		if rs, err := vm.RunStrategy(); err != nil ||
+			(rs != kubevirtv1.RunStrategyAlways && rs != kubevirtv1.RunStrategyRerunOnFailure) {
+			return false, nil
+		}
+		vmi, err := m.virtClient.KubevirtV1().VirtualMachineInstances(m.namespace).
+			Get(ctx, m.name, metav1.GetOptions{})
+		if apierrors.IsNotFound(err) {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		return vmiRestartExpected(vm, vmi), nil
 	}
 
 	vmi, err := m.virtClient.KubevirtV1().VirtualMachineInstances(m.namespace).
@@ -632,15 +673,6 @@ func (m *VirtualMachineResourceManager) GetPowerStatus(ctx context.Context) (boo
 	default:
 		return false, fmt.Errorf("cannot determine VM power state from VMI phase %q", vmi.Status.Phase)
 	}
-}
-
-// isPoweredOn reports whether the VM is ready, or not ready but restarted by KubeVirt on its own (RunStrategyAlways).
-func isPoweredOn(vm *kubevirtv1.VirtualMachine) bool {
-	if vm.Status.Ready {
-		return true
-	}
-	rs, err := vm.RunStrategy()
-	return err == nil && rs == kubevirtv1.RunStrategyAlways
 }
 
 // vmDesiresRunning reports whether the run strategy (Always/RerunOnFailure/
