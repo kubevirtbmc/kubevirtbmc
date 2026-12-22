@@ -352,6 +352,9 @@ func (h *handler) PatchComputerSystem(ctx context.Context, computerSystemPatch *
 	case server.COMPUTERSYSTEMBOOTSOURCE_CD:
 		bootDevice = resourcemanager.BootDeviceCd
 	default:
+		if hasFirmwareMode {
+			return h.rm.SetFirmwareMode(ctx, firmwareMode)
+		}
 		return nil
 	}
 

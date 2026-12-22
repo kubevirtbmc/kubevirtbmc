@@ -400,6 +400,32 @@ func TestPatchComputerSystem(t *testing.T) {
 			expectError: true,
 		},
 		{
+			name: "valid UEFI mode with active boot override",
+			boot: server.ComputerSystemV1220Boot{
+				BootSourceOverrideMode: server.COMPUTERSYSTEMV1220BOOTSOURCEOVERRIDEMODE_UEFI,
+			},
+			mockSetup: func() {
+				mockRM.EXPECT().GetBootOverride(gomock.Any()).Return(&bmcv1.BootOverrideStatus{
+					Mode: bmcv1.BootOverrideModePersistent,
+				}, nil)
+				expectSetFirmwareMode(mockRM, resourcemanager.FirmwareModeUEFI, nil)
+			},
+			expectError: false,
+		},
+		{
+			name: "failed to set UEFI mode with active boot override",
+			boot: server.ComputerSystemV1220Boot{
+				BootSourceOverrideMode: server.COMPUTERSYSTEMV1220BOOTSOURCEOVERRIDEMODE_UEFI,
+			},
+			mockSetup: func() {
+				mockRM.EXPECT().GetBootOverride(gomock.Any()).Return(&bmcv1.BootOverrideStatus{
+					Mode: bmcv1.BootOverrideModeOneshot,
+				}, nil)
+				expectSetFirmwareMode(mockRM, resourcemanager.FirmwareModeUEFI, assert.AnError)
+			},
+			expectError: true,
+		},
+		{
 			name: "target-only PATCH applies under active continuous override",
 			boot: server.ComputerSystemV1220Boot{
 				BootSourceOverrideTarget: server.COMPUTERSYSTEMBOOTSOURCE_CD,
