@@ -210,7 +210,7 @@ func (m *VirtualMachineResourceManager) GetComputerSystem(ctx context.Context) (
 			}
 			domain.Memory.Guest = memory.GuestCurrent
 		}
-	case vm.Spec.Template != nil:
+	case vm.Spec.Template != nil && vm.Spec.Instancetype == nil:
 		// TODO: Resolve instancetype and preference references for stopped VMs.
 		domain = &vm.Spec.Template.Spec.Domain
 	}
@@ -231,6 +231,12 @@ func (m *VirtualMachineResourceManager) getComputerSystemPowerState(
 			return server.RESOURCEPOWERSTATE_ON, nil
 		}
 		return server.RESOURCEPOWERSTATE_OFF, nil
+	case kubevirtv1.VirtualMachineStatusCrashLoopBackOff:
+		// KubeVirt retries once the backoff expires.
+		if rs, err := vm.RunStrategy(); err == nil && rs == kubevirtv1.RunStrategyAlways &&
+			(vmi == nil || vmi.IsFinal()) {
+			return server.RESOURCEPOWERSTATE_ON, nil
+		}
 	case kubevirtv1.VirtualMachineStatusPaused:
 		return server.RESOURCEPOWERSTATE_PAUSED, nil
 	case kubevirtv1.VirtualMachineStatusStarting,
@@ -622,16 +628,20 @@ func (m *VirtualMachineResourceManager) GetPowerStatus(ctx context.Context) (boo
 		return false, err
 	}
 
+	// KubeVirt keeps an Always VM running, so it stays on between two starts (#342).
+	if rs, err := vm.RunStrategy(); err == nil && rs == kubevirtv1.RunStrategyAlways && vm.DeletionTimestamp == nil {
+		return true, nil
+	}
+
 	switch vm.Status.PrintableStatus {
 	case kubevirtv1.VirtualMachineStatusRunning,
 		kubevirtv1.VirtualMachineStatusPaused,
 		kubevirtv1.VirtualMachineStatusMigrating:
 		return true, nil
 	case kubevirtv1.VirtualMachineStatusStopped:
-		// Only Always and RerunOnFailure can be between two starts; every
-		// other strategy stays off without spending a VMI read on it.
-		if rs, err := vm.RunStrategy(); err != nil ||
-			(rs != kubevirtv1.RunStrategyAlways && rs != kubevirtv1.RunStrategyRerunOnFailure) {
+		// Always already returned above; only RerunOnFailure can still be
+		// between two starts. Other strategies stay off without a VMI read.
+		if rs, err := vm.RunStrategy(); err != nil || rs != kubevirtv1.RunStrategyRerunOnFailure {
 			return false, nil
 		}
 		vmi, err := m.virtClient.KubevirtV1().VirtualMachineInstances(m.namespace).

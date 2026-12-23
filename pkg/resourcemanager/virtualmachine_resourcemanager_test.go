@@ -1096,6 +1096,16 @@ func TestVirtualMachineResourceManager_GetComputerSystemPowerState(t *testing.T)
 			hasVMI: true, vmiPhase: kubevirtv1.Pending, expected: server.RESOURCEPOWERSTATE_POWERING_ON,
 		},
 		{
+			name:      "crash loop Always VM without VMI is on until the backoff retry",
+			printable: kubevirtv1.VirtualMachineStatusCrashLoopBackOff, runStrategy: kubevirtv1.RunStrategyAlways,
+			expected: server.RESOURCEPOWERSTATE_ON,
+		},
+		{
+			name:      "crash loop Always VM with failed VMI is on until the backoff retry",
+			printable: kubevirtv1.VirtualMachineStatusCrashLoopBackOff, runStrategy: kubevirtv1.RunStrategyAlways,
+			hasVMI: true, vmiPhase: kubevirtv1.Failed, expected: server.RESOURCEPOWERSTATE_ON,
+		},
+		{
 			name: "image pull error falls back to scheduling VMI", printable: kubevirtv1.VirtualMachineStatusErrImagePull,
 			hasVMI: true, vmiPhase: kubevirtv1.Scheduling, expected: server.RESOURCEPOWERSTATE_POWERING_ON,
 		},
@@ -1390,6 +1400,31 @@ func TestVirtualMachineResourceManager_GetComputerSystemIgnoresFinalVMIHardware(
 	require.Equal(t, util.Ptr(float32(1)), cs.MemorySummary.TotalSystemMemoryGiB)
 }
 
+func TestVirtualMachineResourceManager_GetComputerSystemOmitsHardwareForStoppedInstancetypeVM(t *testing.T) {
+	vm := &kubevirtv1.VirtualMachine{
+		ObjectMeta: metav1.ObjectMeta{Namespace: testNamespace, Name: testVMName},
+		Spec: kubevirtv1.VirtualMachineSpec{
+			Instancetype: &kubevirtv1.InstancetypeMatcher{Name: "test-instancetype"},
+			Template:     &kubevirtv1.VirtualMachineInstanceTemplateSpec{},
+		},
+		Status: kubevirtv1.VirtualMachineStatus{PrintableStatus: kubevirtv1.VirtualMachineStatusStopped},
+	}
+	vmrm := &VirtualMachineResourceManager{
+		virtClient:     kubevirtfake.NewSimpleClientset(vm),
+		namespace:      testNamespace,
+		name:           testVMName,
+		computerSystem: NewComputerSystem("1", "test", "", "", server.RESOURCEPOWERSTATE_OFF),
+	}
+
+	got, err := vmrm.GetComputerSystem(context.Background())
+	require.NoError(t, err)
+	cs := got.(*ComputerSystemAdapter).ComputerSystem()
+	require.Nil(t, cs.ProcessorSummary.Count)
+	require.Nil(t, cs.ProcessorSummary.CoreCount)
+	require.Nil(t, cs.ProcessorSummary.LogicalProcessorCount)
+	require.Nil(t, cs.MemorySummary.TotalSystemMemoryGiB)
+}
+
 func TestVirtualMachineResourceManager_GetPowerStatus(t *testing.T) {
 	testCases := []struct {
 		name          string
@@ -1400,6 +1435,7 @@ func TestVirtualMachineResourceManager_GetPowerStatus(t *testing.T) {
 		hasVMI        bool
 		vmiPhase      kubevirtv1.VirtualMachineInstancePhase
 		vmiConditions []kubevirtv1.VirtualMachineInstanceCondition
+		deleting      bool
 		expect        bool
 		shouldError   bool
 	}{
@@ -1418,9 +1454,14 @@ func TestVirtualMachineResourceManager_GetPowerStatus(t *testing.T) {
 			hasVMI: true, vmiPhase: kubevirtv1.Failed, expect: true,
 		},
 		{
-			name:      "stopped Always VM without VMI is off",
+			name:      "stopped Always VM without VMI is on",
 			printable: kubevirtv1.VirtualMachineStatusStopped, runStrategy: kubevirtv1.RunStrategyAlways,
-			expect: false,
+			expect: true,
+		},
+		{
+			name:      "stopped Always VM being deleted with succeeded VMI is off",
+			printable: kubevirtv1.VirtualMachineStatusStopped, runStrategy: kubevirtv1.RunStrategyAlways,
+			deleting: true, hasVMI: true, vmiPhase: kubevirtv1.Succeeded, expect: false,
 		},
 		{
 			name:      "stopped Halted VM with succeeded VMI stays off",
@@ -1454,6 +1495,19 @@ func TestVirtualMachineResourceManager_GetPowerStatus(t *testing.T) {
 		{
 			name: "starting VM with scheduling VMI is off", printable: kubevirtv1.VirtualMachineStatusStarting,
 			hasVMI: true, vmiPhase: kubevirtv1.Scheduling, expect: false,
+		},
+		{
+			name: "starting Always VM with scheduling VMI stays on", printable: kubevirtv1.VirtualMachineStatusStarting,
+			runStrategy: kubevirtv1.RunStrategyAlways, hasVMI: true, vmiPhase: kubevirtv1.Scheduling, expect: true,
+		},
+		{
+			name:      "crash loop Always VM without VMI stays on",
+			printable: kubevirtv1.VirtualMachineStatusCrashLoopBackOff, runStrategy: kubevirtv1.RunStrategyAlways,
+			expect: true,
+		},
+		{
+			name: "unschedulable Always VM with scheduling VMI stays on", printable: kubevirtv1.VirtualMachineStatusUnschedulable,
+			runStrategy: kubevirtv1.RunStrategyAlways, hasVMI: true, vmiPhase: kubevirtv1.Scheduling, expect: true,
 		},
 		{
 			name: "stopping VM with running VMI remains on", printable: kubevirtv1.VirtualMachineStatusStopping,
@@ -1509,6 +1563,10 @@ func TestVirtualMachineResourceManager_GetPowerStatus(t *testing.T) {
 			vm.Status.PrintableStatus = tc.printable
 			if tc.runStrategy != "" {
 				vm.Spec.RunStrategy = &tc.runStrategy
+			}
+			if tc.deleting {
+				now := metav1.Now()
+				vm.DeletionTimestamp = &now
 			}
 			objects := []runtime.Object{vm}
 			if tc.hasVMI {
