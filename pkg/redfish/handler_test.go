@@ -276,7 +276,7 @@ func TestPatchComputerSystem(t *testing.T) {
 				BootSourceOverrideTarget:  "INVALID_TARGET",
 			},
 			mockSetup:   func() {},
-			expectError: false,
+			expectError: true,
 		},
 		{
 			name: "invalid boot source override target (continuous)",
@@ -285,7 +285,7 @@ func TestPatchComputerSystem(t *testing.T) {
 				BootSourceOverrideTarget:  "INVALID_TARGET",
 			},
 			mockSetup:   func() {},
-			expectError: false,
+			expectError: true,
 		},
 		{
 			name: "failed to set PXE boot device",
@@ -395,6 +395,32 @@ func TestPatchComputerSystem(t *testing.T) {
 			},
 			mockSetup: func() {
 				mockRM.EXPECT().GetBootOverride(gomock.Any()).Return(nil, nil)
+				expectSetFirmwareMode(mockRM, resourcemanager.FirmwareModeUEFI, assert.AnError)
+			},
+			expectError: true,
+		},
+		{
+			name: "valid UEFI mode with active boot override",
+			boot: server.ComputerSystemV1220Boot{
+				BootSourceOverrideMode: server.COMPUTERSYSTEMV1220BOOTSOURCEOVERRIDEMODE_UEFI,
+			},
+			mockSetup: func() {
+				mockRM.EXPECT().GetBootOverride(gomock.Any()).Return(&bmcv1.BootOverrideStatus{
+					Mode: bmcv1.BootOverrideModePersistent,
+				}, nil)
+				expectSetFirmwareMode(mockRM, resourcemanager.FirmwareModeUEFI, nil)
+			},
+			expectError: false,
+		},
+		{
+			name: "failed to set UEFI mode with active boot override",
+			boot: server.ComputerSystemV1220Boot{
+				BootSourceOverrideMode: server.COMPUTERSYSTEMV1220BOOTSOURCEOVERRIDEMODE_UEFI,
+			},
+			mockSetup: func() {
+				mockRM.EXPECT().GetBootOverride(gomock.Any()).Return(&bmcv1.BootOverrideStatus{
+					Mode: bmcv1.BootOverrideModeOneshot,
+				}, nil)
 				expectSetFirmwareMode(mockRM, resourcemanager.FirmwareModeUEFI, assert.AnError)
 			},
 			expectError: true,

@@ -331,3 +331,17 @@ func (mr *MockResourceManagerMockRecorder) SetFirmwareMode(ctx, mode any) *gomoc
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SetFirmwareMode", reflect.TypeOf((*MockResourceManager)(nil).SetFirmwareMode), ctx, mode)
 }
+
+// UpdateBootOverride mocks base method.
+func (m *MockResourceManager) UpdateBootOverride(ctx context.Context, opts *BootOptions) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "UpdateBootOverride", ctx, opts)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// UpdateBootOverride indicates an expected call of UpdateBootOverride.
+func (mr *MockResourceManagerMockRecorder) UpdateBootOverride(ctx, opts any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "UpdateBootOverride", reflect.TypeOf((*MockResourceManager)(nil).UpdateBootOverride), ctx, opts)
+}

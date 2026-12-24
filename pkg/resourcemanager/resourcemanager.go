@@ -24,7 +24,8 @@ const (
 	BootModeOneshot    BootMode = "Oneshot"
 )
 
-// BootOptions carries optional parameters for SetBootDevice.
+// BootOptions carries optional parameters for SetBootDevice and
+// UpdateBootOverride.
 type BootOptions struct {
 	Mode    BootMode
 	EFIBoot *bool // nil = don't change firmware; true = EFI; false = Legacy BIOS
@@ -73,6 +74,7 @@ type ResourceManager interface {
 	PowerCycle(ctx context.Context) error
 	ForcePowerCycle(ctx context.Context) error
 	SetBootDevice(ctx context.Context, device BootDevice, opts *BootOptions) error
+	UpdateBootOverride(ctx context.Context, opts *BootOptions) error
 	GetSystemUUID(ctx context.Context) (string, error)
 	GetSystemSerial(ctx context.Context) (string, error)
 	SetFirmwareMode(ctx context.Context, mode FirmwareMode) error
