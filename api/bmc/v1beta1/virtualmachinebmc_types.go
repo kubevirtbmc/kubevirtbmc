@@ -200,6 +200,29 @@ const (
 	FirmwareTypeUEFI FirmwareType = "UEFI"
 )
 
+// BootloaderBackup captures the bootloader settings restored after a oneshot
+// override. A non-nil empty value records an unset bootloader.
+type BootloaderBackup struct {
+	// +optional
+	BIOS *BIOSBootloaderBackup `json:"bios,omitempty"`
+	// +optional
+	EFI *EFIBootloaderBackup `json:"efi,omitempty"`
+}
+
+// BIOSBootloaderBackup captures optional BIOS bootloader settings.
+type BIOSBootloaderBackup struct {
+	// +optional
+	UseSerial *bool `json:"useSerial,omitempty"`
+}
+
+// EFIBootloaderBackup captures optional EFI bootloader settings.
+type EFIBootloaderBackup struct {
+	// +optional
+	SecureBoot *bool `json:"secureBoot,omitempty"`
+	// +optional
+	Persistent *bool `json:"persistent,omitempty"`
+}
+
 // BootOverrideStatus records the currently active boot override driven through
 // the BMC (IPMI Set System Boot Options / Redfish Boot). The virtbmc agent
 // persists it either in this CR status or in a standalone state file and
@@ -229,8 +252,14 @@ type BootOverrideStatus struct {
 	// +optional
 	BootOrders map[string]uint `json:"bootOrders,omitempty"`
 
+	// OriginalBootloader records the complete VM bootloader when the oneshot
+	// backup was taken, including unset optional fields.
+	// +optional
+	OriginalBootloader *BootloaderBackup `json:"originalBootloader,omitempty"`
+
 	// OriginalFirmware records the VM firmware bootloader type when the
-	// oneshot backup was taken.
+	// oneshot backup was taken. It is the restoration fallback for records
+	// written before OriginalBootloader existed.
 	// +optional
 	OriginalFirmware FirmwareType `json:"originalFirmware,omitempty"`
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"reflect"
 	"slices"
 	"sync"
 	"time"
@@ -961,6 +962,7 @@ func (m *VirtualMachineResourceManager) handleBootOrderBackup(
 		// already be in the backup by then. Unset firmware is KubeVirt's
 		// default (Legacy).
 		override.OriginalFirmware = currentFirmwareType(vm)
+		override.OriginalBootloader = captureBootloader(vm)
 
 		// Zero value = device existed without a bootOrder, distinguishing
 		// it from devices added after this backup was saved.
@@ -1021,6 +1023,13 @@ func (m *VirtualMachineResourceManager) SetFirmwareMode(ctx context.Context, mod
 		return fmt.Errorf("unsupported firmware mode: %s", mode)
 	}
 
+	m.bootOverrides.mu.Lock()
+	defer m.bootOverrides.mu.Unlock()
+
+	if _, err := m.reconcileBootOverrideLocked(ctx); err != nil {
+		return fmt.Errorf("failed to reconcile previous boot override: %w", err)
+	}
+
 	vm, err := m.virtClient.KubevirtV1().VirtualMachines(m.namespace).
 		Get(ctx, m.name, metav1.GetOptions{})
 	if err != nil {
@@ -1031,6 +1040,7 @@ func (m *VirtualMachineResourceManager) SetFirmwareMode(ctx context.Context, mod
 	}
 
 	patchOps := BuildFirmwarePatch(vm, efi)
+	patchOps = guardVMUID(vm, patchOps)
 	if len(patchOps) > 0 {
 		patchData, err := json.Marshal(patchOps)
 		if err != nil {
@@ -1288,6 +1298,71 @@ func currentFirmwareIsBios(vm *kubevirtv1.VirtualMachine) bool {
 	return vm.Spec.Template.Spec.Domain.Firmware.Bootloader.EFI == nil
 }
 
+func captureBootloader(vm *kubevirtv1.VirtualMachine) *bmcv1.BootloaderBackup {
+	backup := &bmcv1.BootloaderBackup{}
+	if vm.Spec.Template == nil || vm.Spec.Template.Spec.Domain.Firmware == nil ||
+		vm.Spec.Template.Spec.Domain.Firmware.Bootloader == nil {
+		return backup
+	}
+
+	bootloader := vm.Spec.Template.Spec.Domain.Firmware.Bootloader
+	if bootloader.BIOS != nil {
+		backup.BIOS = &bmcv1.BIOSBootloaderBackup{UseSerial: bootloader.BIOS.UseSerial}
+	}
+	if bootloader.EFI != nil {
+		backup.EFI = &bmcv1.EFIBootloaderBackup{
+			SecureBoot: bootloader.EFI.SecureBoot,
+			Persistent: bootloader.EFI.Persistent,
+		}
+	}
+	return backup
+}
+
+func buildBootloaderRestorePatch(vm *kubevirtv1.VirtualMachine, backup *bmcv1.BootloaderBackup) []map[string]any {
+	if reflect.DeepEqual(captureBootloader(vm), backup) {
+		return nil
+	}
+
+	fwPath := "/spec/template/spec/domain/firmware"
+	blPath := fwPath + "/bootloader"
+	value := make(map[string]any)
+	if backup.BIOS != nil {
+		bios := make(map[string]any)
+		if backup.BIOS.UseSerial != nil {
+			bios["useSerial"] = *backup.BIOS.UseSerial
+		}
+		value["bios"] = bios
+	}
+	if backup.EFI != nil {
+		efi := make(map[string]any)
+		if backup.EFI.SecureBoot != nil {
+			efi["secureBoot"] = *backup.EFI.SecureBoot
+		}
+		if backup.EFI.Persistent != nil {
+			efi["persistent"] = *backup.EFI.Persistent
+		}
+		value["efi"] = efi
+	}
+
+	firmware := vm.Spec.Template.Spec.Domain.Firmware
+	if len(value) == 0 {
+		return []map[string]any{{"op": "remove", "path": blPath}}
+	}
+	if firmware == nil {
+		return []map[string]any{{
+			"op":   "add",
+			"path": fwPath,
+			"value": map[string]any{
+				"bootloader": value,
+			},
+		}}
+	}
+	if firmware.Bootloader == nil {
+		return []map[string]any{{"op": "add", "path": blPath, "value": value}}
+	}
+	return []map[string]any{{"op": "replace", "path": blPath, "value": value}}
+}
+
 // buildFirmwarePatch creates JSON Patch operations to switch the VM firmware
 // bootloader between BIOS and EFI.
 func BuildFirmwarePatch(vm *kubevirtv1.VirtualMachine, efi bool) []map[string]any {
@@ -1444,10 +1519,10 @@ func BuildBootOrderRestorePatch(vm *kubevirtv1.VirtualMachine, backup *bmcv1.Boo
 		)...)
 	}
 
-	// Skip when firmware already matches the backup — otherwise the patch
-	// would materialize an explicit firmware.bios section on VMs that had
-	// firmware unset (KubeVirt's default).
-	if backup.OriginalFirmware != "" && currentFirmwareType(vm) != backup.OriginalFirmware {
+	if backup.OriginalBootloader != nil {
+		patchOps = append(patchOps, buildBootloaderRestorePatch(vm, backup.OriginalBootloader)...)
+	} else if backup.OriginalFirmware != "" && currentFirmwareType(vm) != backup.OriginalFirmware {
+		// Records without a full snapshot retain the original type-only restore.
 		patchOps = append(patchOps, BuildFirmwarePatch(vm, backup.OriginalFirmware == bmcv1.FirmwareTypeUEFI)...)
 	}
 

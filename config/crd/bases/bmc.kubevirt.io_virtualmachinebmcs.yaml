@@ -214,10 +214,33 @@ spec:
                     - Oneshot
                     - Persistent
                     type: string
+                  originalBootloader:
+                    description: |-
+                      OriginalBootloader records the complete VM bootloader when the oneshot
+                      backup was taken, including unset optional fields.
+                    properties:
+                      bios:
+                        description: BIOSBootloaderBackup captures optional BIOS bootloader
+                          settings.
+                        properties:
+                          useSerial:
+                            type: boolean
+                        type: object
+                      efi:
+                        description: EFIBootloaderBackup captures optional EFI bootloader
+                          settings.
+                        properties:
+                          persistent:
+                            type: boolean
+                          secureBoot:
+                            type: boolean
+                        type: object
+                    type: object
                   originalFirmware:
                     description: |-
                       OriginalFirmware records the VM firmware bootloader type when the
-                      oneshot backup was taken.
+                      oneshot backup was taken. It is the restoration fallback for records
+                      written before OriginalBootloader existed.
                     enum:
                     - Legacy
                     - UEFI
