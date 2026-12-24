@@ -921,6 +921,8 @@ var _ = Describe("Agent e2e", Ordered, func() {
 				Expect(out).To(ContainSubstring(`"GracefulShutdown"`))
 				Expect(out).To(ContainSubstring(`"GracefulRestart"`))
 				Expect(out).To(ContainSubstring(`"ForceRestart"`))
+				Expect(out).To(ContainSubstring(`"Pause"`))
+				Expect(out).To(ContainSubstring(`"Resume"`))
 			})
 
 			It("should accept graceful shutdown action and VM is actually off", func() {
@@ -961,6 +963,16 @@ var _ = Describe("Agent e2e", Ordered, func() {
 				Expect(err).NotTo(HaveOccurred())
 				waitForVMIRunning(ctx, k8sClient, ns)
 				expectRedfishPowerState(ctx, config, ns, redfishSession("GET", "/Systems/1", ""), "On")
+			})
+
+			It("should pause and resume the VM, accepting repeated requests", func() {
+				for _, step := range []struct{ resetType, powerState string }{
+					{"Pause", "Paused"}, {"Pause", "Paused"}, {"Resume", "On"}, {"Resume", "On"}, {"Pause", "Paused"}, {"On", "On"},
+				} {
+					_, err := testutil.RunCurlRedfish(ctx, config, ns, redfishSession("POST", "/Systems/1/Actions/ComputerSystem.Reset", `{"ResetType":"`+step.resetType+`"}`))
+					Expect(err).NotTo(HaveOccurred())
+					expectRedfishPowerState(ctx, config, ns, redfishSession("GET", "/Systems/1", ""), step.powerState)
+				}
 			})
 		})
 

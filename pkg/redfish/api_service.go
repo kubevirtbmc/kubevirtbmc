@@ -286,6 +286,8 @@ func (s *APIService) RedfishV1SystemsComputerSystemIdGet(ctx context.Context, co
 				server.RESOURCERESETTYPE_GRACEFUL_SHUTDOWN,
 				server.RESOURCERESETTYPE_GRACEFUL_RESTART,
 				server.RESOURCERESETTYPE_FORCE_RESTART,
+				server.RESOURCERESETTYPE_PAUSE,
+				server.RESOURCERESETTYPE_RESUME,
 			}
 		}
 	}
@@ -353,6 +355,9 @@ func (s *APIService) RedfishV1SystemsComputerSystemIdActionsComputerSystemResetP
 					},
 				},
 			}), nil
+		}
+		if errors.Is(err, resourcemanager.ErrNotRunning) {
+			return redfishErrorResponse(http.StatusConflict, err)
 		}
 		var retryable *resourcemanager.ErrRetryable
 		if errors.As(err, &retryable) {

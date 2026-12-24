@@ -280,10 +280,8 @@ func (m *VirtualMachineResourceManager) getComputerSystemPowerState(
 		return server.RESOURCEPOWERSTATE_OFF, nil
 	}
 
-	for _, condition := range vmi.Status.Conditions {
-		if condition.Type == kubevirtv1.VirtualMachineInstancePaused && condition.Status == corev1.ConditionTrue {
-			return server.RESOURCEPOWERSTATE_PAUSED, nil
-		}
+	if isVMIPaused(vmi) {
+		return server.RESOURCEPOWERSTATE_PAUSED, nil
 	}
 	switch vmi.Status.Phase {
 	case kubevirtv1.Running:
@@ -660,10 +658,8 @@ func (m *VirtualMachineResourceManager) GetPowerStatus(ctx context.Context) (boo
 		return false, err
 	}
 
-	for _, condition := range vmi.Status.Conditions {
-		if condition.Type == kubevirtv1.VirtualMachineInstancePaused && condition.Status == corev1.ConditionTrue {
-			return true, nil
-		}
+	if isVMIPaused(vmi) {
+		return true, nil
 	}
 	switch vmi.Status.Phase {
 	case kubevirtv1.Running:
@@ -732,6 +728,14 @@ func (m *VirtualMachineResourceManager) PowerOn(ctx context.Context) error {
 		Get(ctx, m.name, metav1.GetOptions{})
 	if getErr != nil {
 		return fmt.Errorf("start failed: %w; verify state also failed: %v", err, getErr)
+	}
+	// KubeVirt rejects Start on a paused VM, so resume it instead.
+	if !hasPendingStopRequest(vm.Status.StateChangeRequests) {
+		vmi, vmiErr := m.virtClient.KubevirtV1().VirtualMachineInstances(m.namespace).
+			Get(ctx, m.name, metav1.GetOptions{})
+		if vmiErr == nil && vmi.DeletionTimestamp == nil && !vmi.IsFinal() && isVMIPaused(vmi) {
+			return m.Resume(ctx)
+		}
 	}
 	// Genuinely running: Ready + run intent + no pending stop. The stop
 	// check matters for Manual / RerunOnFailure, where Stop is queued via
@@ -875,6 +879,56 @@ func (m *VirtualMachineResourceManager) restartOrVerify(ctx context.Context, opt
 	// VMI gone between the initial VMI check and Restart: complete the cycle via PowerOn.
 	accesslog.Record(ctx, logrus.Fields{"power_cycle": "power_on"})
 	return m.PowerOn(ctx)
+}
+
+func (m *VirtualMachineResourceManager) Pause(ctx context.Context) error {
+	err := m.virtClient.KubevirtV1().VirtualMachineInstances(m.namespace).
+		Pause(ctx, m.name, &kubevirtv1.PauseOptions{})
+	if err == nil {
+		return nil
+	}
+	return m.verifyPaused(ctx, "pause", true, err)
+}
+
+func (m *VirtualMachineResourceManager) Resume(ctx context.Context) error {
+	err := m.virtClient.KubevirtV1().VirtualMachineInstances(m.namespace).
+		Unpause(ctx, m.name, &kubevirtv1.UnpauseOptions{})
+	if err == nil {
+		return nil
+	}
+	return m.verifyPaused(ctx, "resume", false, err)
+}
+
+// verifyPaused classifies a failed pause or resume. KubeVirt rejects both when
+// the VMI is already in the requested state, which is success here.
+func (m *VirtualMachineResourceManager) verifyPaused(ctx context.Context, op string, want bool, opErr error) error {
+	vmi, err := m.virtClient.KubevirtV1().VirtualMachineInstances(m.namespace).
+		Get(ctx, m.name, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return fmt.Errorf("%s failed: %w: %w", op, ErrNotRunning, opErr)
+	}
+	if err != nil {
+		return fmt.Errorf("%s failed: %w; verify state also failed: %v", op, opErr, err)
+	}
+	if vmi.IsFinal() {
+		return fmt.Errorf("%s failed: %w: %w", op, ErrNotRunning, opErr)
+	}
+	if vmi.Status.Phase != kubevirtv1.Running {
+		return &ErrRetryable{Err: opErr}
+	}
+	if isVMIPaused(vmi) == want {
+		return nil
+	}
+	return fmt.Errorf("%s failed: %w", op, opErr)
+}
+
+func isVMIPaused(vmi *kubevirtv1.VirtualMachineInstance) bool {
+	for _, condition := range vmi.Status.Conditions {
+		if condition.Type == kubevirtv1.VirtualMachineInstancePaused && condition.Status == corev1.ConditionTrue {
+			return true
+		}
+	}
+	return false
 }
 
 // GetBootFlags derives the current boot flags — boot device (lowest bootOrder),

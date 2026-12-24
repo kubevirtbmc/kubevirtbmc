@@ -3,6 +3,7 @@ package redfish
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"testing"
 
@@ -26,8 +27,6 @@ func TestComputerSystemResetPostUnsupportedResetType(t *testing.T) {
 		server.RESOURCERESETTYPE_PUSH_POWER_BUTTON,
 		server.RESOURCERESETTYPE_NMI,
 		server.RESOURCERESETTYPE_SUSPEND,
-		server.RESOURCERESETTYPE_PAUSE,
-		server.RESOURCERESETTYPE_RESUME,
 	}
 
 	for _, resetType := range unsupported {
@@ -48,6 +47,41 @@ func TestComputerSystemResetPostUnsupportedResetType(t *testing.T) {
 			assert.Contains(t, body.Error.MessageExtendedInfo[0].Message, string(resetType))
 		})
 	}
+}
+
+func TestComputerSystemResetPostPauseResume(t *testing.T) {
+	for _, resetType := range []server.ResourceResetType{
+		server.RESOURCERESETTYPE_PAUSE,
+		server.RESOURCERESETTYPE_RESUME,
+	} {
+		t.Run(string(resetType), func(t *testing.T) {
+			ctrl := gomock.NewController(t)
+			mockRM := resourcemanager.NewMockResourceManager(ctrl)
+			if resetType == server.RESOURCERESETTYPE_PAUSE {
+				mockRM.EXPECT().Pause(gomock.Any()).Return(nil)
+			} else {
+				mockRM.EXPECT().Resume(gomock.Any()).Return(nil)
+			}
+			svc := NewAPIService(testUsername, testPassword, mockRM)
+
+			resp, err := svc.RedfishV1SystemsComputerSystemIdActionsComputerSystemResetPost(
+				context.Background(), "1", server.ComputerSystemV1220ResetRequestBody{ResetType: resetType})
+			require.NoError(t, err)
+			assert.Equal(t, http.StatusNoContent, resp.Code)
+		})
+	}
+}
+
+func TestComputerSystemResetPostPauseNotRunning(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	mockRM := resourcemanager.NewMockResourceManager(ctrl)
+	mockRM.EXPECT().Pause(gomock.Any()).Return(fmt.Errorf("pause failed: %w", resourcemanager.ErrNotRunning))
+	svc := NewAPIService(testUsername, testPassword, mockRM)
+
+	resp, err := svc.RedfishV1SystemsComputerSystemIdActionsComputerSystemResetPost(
+		context.Background(), "1", server.ComputerSystemV1220ResetRequestBody{ResetType: server.RESOURCERESETTYPE_PAUSE})
+	require.NoError(t, err)
+	assert.Equal(t, http.StatusConflict, resp.Code)
 }
 
 // TestComputerSystemResetPostSupportedResetTypeError checks that a real

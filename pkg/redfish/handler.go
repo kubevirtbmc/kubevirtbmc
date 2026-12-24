@@ -395,6 +395,8 @@ func (h *handler) ComputerSystemReset(ctx context.Context, resetType server.Reso
 		server.RESOURCERESETTYPE_FORCE_OFF:         h.rm.ForcePowerOff,
 		server.RESOURCERESETTYPE_GRACEFUL_RESTART:  h.rm.PowerCycle,
 		server.RESOURCERESETTYPE_FORCE_RESTART:     h.rm.ForcePowerCycle,
+		server.RESOURCERESETTYPE_PAUSE:             h.rm.Pause,
+		server.RESOURCERESETTYPE_RESUME:            h.rm.Resume,
 	}
 
 	powerAction, ok := powerActionMap[resetType]

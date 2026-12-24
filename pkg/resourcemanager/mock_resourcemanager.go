@@ -262,6 +262,20 @@ func (mr *MockResourceManagerMockRecorder) InsertMedia(ctx, image any) *gomock.C
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "InsertMedia", reflect.TypeOf((*MockResourceManager)(nil).InsertMedia), ctx, image)
 }
 
+// Pause mocks base method.
+func (m *MockResourceManager) Pause(ctx context.Context) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "Pause", ctx)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// Pause indicates an expected call of Pause.
+func (mr *MockResourceManagerMockRecorder) Pause(ctx any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Pause", reflect.TypeOf((*MockResourceManager)(nil).Pause), ctx)
+}
+
 // PowerCycle mocks base method.
 func (m *MockResourceManager) PowerCycle(ctx context.Context) error {
 	m.ctrl.T.Helper()
@@ -302,6 +316,20 @@ func (m *MockResourceManager) PowerOn(ctx context.Context) error {
 func (mr *MockResourceManagerMockRecorder) PowerOn(ctx any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "PowerOn", reflect.TypeOf((*MockResourceManager)(nil).PowerOn), ctx)
+}
+
+// Resume mocks base method.
+func (m *MockResourceManager) Resume(ctx context.Context) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "Resume", ctx)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// Resume indicates an expected call of Resume.
+func (mr *MockResourceManagerMockRecorder) Resume(ctx any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Resume", reflect.TypeOf((*MockResourceManager)(nil).Resume), ctx)
 }
 
 // SetBootDevice mocks base method.

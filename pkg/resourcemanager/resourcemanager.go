@@ -73,6 +73,8 @@ type ResourceManager interface {
 	ForcePowerOff(ctx context.Context) error
 	PowerCycle(ctx context.Context) error
 	ForcePowerCycle(ctx context.Context) error
+	Pause(ctx context.Context) error
+	Resume(ctx context.Context) error
 	SetBootDevice(ctx context.Context, device BootDevice, opts *BootOptions) error
 	UpdateBootOverride(ctx context.Context, opts *BootOptions) error
 	GetSystemUUID(ctx context.Context) (string, error)
