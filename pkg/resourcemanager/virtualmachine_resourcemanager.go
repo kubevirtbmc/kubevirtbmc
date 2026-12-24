@@ -1557,7 +1557,7 @@ func BuildBootOrderRestorePatch(vm *kubevirtv1.VirtualMachine, backup *bmcv1.Boo
 
 	if backup.FirmwareOverridden && backup.OriginalBootloader != nil {
 		patchOps = append(patchOps, buildBootloaderRestorePatch(vm, backup.OriginalBootloader)...)
-	} else if backup.OriginalFirmware != "" && currentFirmwareType(vm) != backup.OriginalFirmware {
+	} else if backup.OriginalBootloader == nil && backup.OriginalFirmware != "" && currentFirmwareType(vm) != backup.OriginalFirmware {
 		// Records without a full snapshot or a firmware override retain the
 		// original type-only restore.
 		patchOps = append(patchOps, BuildFirmwarePatch(vm, backup.OriginalFirmware == bmcv1.FirmwareTypeUEFI)...)

@@ -2420,11 +2420,18 @@ func TestBuildBootOrderRestorePatch_FirmwareOverrideControlsFullRestore(t *testi
 	tests := []struct {
 		name               string
 		firmwareOverridden bool
+		currentUEFI        bool
 		wantOps            []map[string]any
 	}{
 		{
 			name:               "target-only preserves later firmware edits",
 			firmwareOverridden: false,
+			wantOps:            nil,
+		},
+		{
+			name:               "target-only preserves later firmware type edits",
+			firmwareOverridden: false,
+			currentUEFI:        true,
 			wantOps:            nil,
 		},
 		{
@@ -2445,6 +2452,9 @@ func TestBuildBootOrderRestorePatch_FirmwareOverrideControlsFullRestore(t *testi
 			vm := builder.NewVirtualMachineBuilder(testNamespace, testVMName).WithTemplate().Build()
 			vm.Spec.Template.Spec.Domain.Firmware = &kubevirtv1.Firmware{
 				Bootloader: &kubevirtv1.Bootloader{BIOS: &kubevirtv1.BIOS{UseSerial: util.Ptr(true)}},
+			}
+			if tc.currentUEFI {
+				vm.Spec.Template.Spec.Domain.Firmware.Bootloader = &kubevirtv1.Bootloader{EFI: &kubevirtv1.EFI{}}
 			}
 			backup := &bmcv1.BootOverrideStatus{
 				Mode:               bmcv1.BootOverrideModeOneshot,
