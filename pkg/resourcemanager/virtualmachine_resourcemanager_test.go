@@ -2206,6 +2206,8 @@ func TestVirtualMachineResourceManager_SetBootDeviceAllowsFirmwareTemplateChange
 	require.NotNil(t, saved)
 	require.Empty(t, saved.VMIUID, "VMIUID should be empty because no VMI exists in the test") // VM was not running
 	require.Equal(t, bmcv1.FirmwareTypeLegacy, saved.OriginalFirmware)
+	require.True(t, saved.FirmwareOverridden)
+	require.Equal(t, &bmcv1.BootloaderBackup{}, saved.OriginalBootloader)
 	require.Contains(t, saved.BootOrders, "disk:disk")
 	require.Zero(t, saved.BootOrders["disk:disk"], "0 means device existed without bootOrder")
 	require.Contains(t, saved.BootOrders, "interface:iface")
@@ -2221,6 +2223,12 @@ func TestVirtualMachineResourceManager_SetBootDeviceAllowsFirmwareTemplateChange
 	require.False(t, *updatedVM.Spec.Template.Spec.Domain.Firmware.Bootloader.EFI.SecureBoot)
 	require.NotNil(t, updatedVM.Spec.Template.Spec.Domain.Devices.Disks[0].BootOrder)
 	require.NotNil(t, updatedVM.Spec.Template.Spec.Domain.Devices.Interfaces[0].BootOrder)
+
+	require.NoError(t, vmrm.ClearBootOverrides(context.Background()))
+	restoredVM, err := fakeVirtClient.KubevirtV1().VirtualMachines(testNamespace).
+		Get(context.Background(), testVMName, metav1.GetOptions{})
+	require.NoError(t, err)
+	require.Nil(t, restoredVM.Spec.Template.Spec.Domain.Firmware.Bootloader)
 }
 
 func TestVirtualMachineResourceManager_DoubleOneshotPreservesOriginalBackup(t *testing.T) {
@@ -2248,6 +2256,7 @@ func TestVirtualMachineResourceManager_DoubleOneshotPreservesOriginalBackup(t *t
 	backup, err := vmrm.GetBootOverride(context.Background())
 	require.NoError(t, err)
 	require.NotNil(t, backup)
+	require.False(t, backup.FirmwareOverridden)
 	require.Equal(t, uint(1), backup.BootOrders["disk:disk"])
 	require.Equal(t, uint(2), backup.BootOrders["interface:iface"])
 	require.Equal(t, uint(3), backup.BootOrders["cdrom:cdrom"])
@@ -2294,6 +2303,10 @@ func TestVirtualMachineResourceManager_DoubleOneshotRestoresLateFirmwareChange(t
 		WithCDRomDisk("cdrom", util.Ptr[uint](2)).
 		WithInterface("iface", util.Ptr[uint](3)).
 		Build()
+	originalBootloader := &kubevirtv1.Bootloader{
+		BIOS: &kubevirtv1.BIOS{UseSerial: util.Ptr(true)},
+	}
+	vm.Spec.Template.Spec.Domain.Firmware = &kubevirtv1.Firmware{Bootloader: originalBootloader}
 	vm.UID = types.UID("vm-uid")
 	fakeVirtClient := kubevirtfake.NewSimpleClientset(vm)
 	fakeBMCClient := newTestBMCClient(newTestBMC())
@@ -2310,6 +2323,10 @@ func TestVirtualMachineResourceManager_DoubleOneshotRestoresLateFirmwareChange(t
 	require.NoError(t, err)
 	require.Equal(t, bmcv1.FirmwareTypeLegacy, backup.OriginalFirmware,
 		"firmware must be recorded even when the first oneshot does not change it")
+	require.False(t, backup.FirmwareOverridden)
+	require.Equal(t, &bmcv1.BootloaderBackup{
+		BIOS: &bmcv1.BIOSBootloaderBackup{UseSerial: util.Ptr(true)},
+	}, backup.OriginalBootloader)
 
 	require.NoError(t, vmrm.SetBootDevice(context.Background(), BootDeviceCd, &BootOptions{Mode: BootModeOneshot, EFIBoot: util.Ptr(true)}))
 
@@ -2322,11 +2339,64 @@ func TestVirtualMachineResourceManager_DoubleOneshotRestoresLateFirmwareChange(t
 	require.NoError(t, err)
 	require.Equal(t, bmcv1.FirmwareTypeLegacy, backup.OriginalFirmware,
 		"original BIOS firmware must survive the second oneshot")
+	require.True(t, backup.FirmwareOverridden)
+	require.Equal(t, &bmcv1.BootloaderBackup{
+		BIOS: &bmcv1.BIOSBootloaderBackup{UseSerial: util.Ptr(true)},
+	}, backup.OriginalBootloader, "the first bootloader snapshot must survive repeated oneshots")
 
-	// Restore against the EFI-switched VM must patch firmware back to BIOS.
-	ops := BuildBootOrderRestorePatch(updatedVM, backup)
-	require.Contains(t, ops,
-		map[string]any{"op": "remove", "path": "/spec/template/spec/domain/firmware/bootloader/efi"})
+	require.NoError(t, vmrm.ClearBootOverrides(context.Background()))
+	restoredVM, err := fakeVirtClient.KubevirtV1().VirtualMachines(testNamespace).
+		Get(context.Background(), testVMName, metav1.GetOptions{})
+	require.NoError(t, err)
+	require.Equal(t, originalBootloader, restoredVM.Spec.Template.Spec.Domain.Firmware.Bootloader)
+}
+
+func TestVirtualMachineResourceManager_OneshotRestoresEFIBootloader(t *testing.T) {
+	tests := []struct {
+		name string
+		efi  *kubevirtv1.EFI
+	}{
+		{name: "unset optional fields", efi: &kubevirtv1.EFI{}},
+		{name: "persistent only", efi: &kubevirtv1.EFI{Persistent: util.Ptr(true)}},
+		{name: "secure boot only", efi: &kubevirtv1.EFI{SecureBoot: util.Ptr(false)}},
+		{name: "explicit secure boot and persistent", efi: &kubevirtv1.EFI{
+			SecureBoot: util.Ptr(true),
+			Persistent: util.Ptr(false),
+		}},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			vm := builder.NewVirtualMachineBuilder(testNamespace, testVMName).
+				WithDisk("disk", util.Ptr[uint](1)).
+				Build()
+			originalBootloader := &kubevirtv1.Bootloader{EFI: tc.efi}
+			vm.Spec.Template.Spec.Domain.Firmware = &kubevirtv1.Firmware{Bootloader: originalBootloader}
+			vm.UID = types.UID("vm-uid")
+			virtClient := kubevirtfake.NewSimpleClientset(vm)
+			vmrm := &VirtualMachineResourceManager{
+				virtClient: virtClient,
+				store:      NewClusterStateStore(newTestBMCClient(newTestBMC()), testNamespace, testBMCName),
+				namespace:  testNamespace,
+				name:       testVMName,
+			}
+
+			require.NoError(t, vmrm.SetBootDevice(context.Background(), BootDeviceHdd, &BootOptions{
+				Mode: BootModeOneshot, EFIBoot: util.Ptr(false),
+			}))
+			switchedVM, err := virtClient.KubevirtV1().VirtualMachines(testNamespace).
+				Get(context.Background(), testVMName, metav1.GetOptions{})
+			require.NoError(t, err)
+			require.NotNil(t, switchedVM.Spec.Template.Spec.Domain.Firmware.Bootloader.BIOS)
+			require.Nil(t, switchedVM.Spec.Template.Spec.Domain.Firmware.Bootloader.EFI)
+
+			require.NoError(t, vmrm.ClearBootOverrides(context.Background()))
+			restoredVM, err := virtClient.KubevirtV1().VirtualMachines(testNamespace).
+				Get(context.Background(), testVMName, metav1.GetOptions{})
+			require.NoError(t, err)
+			require.Equal(t, originalBootloader, restoredVM.Spec.Template.Spec.Domain.Firmware.Bootloader)
+		})
+	}
 }
 
 func TestBuildBootOrderRestorePatch_SkipsUnchangedFirmware(t *testing.T) {
@@ -2346,12 +2416,86 @@ func TestBuildBootOrderRestorePatch_SkipsUnchangedFirmware(t *testing.T) {
 	}
 }
 
+func TestBuildBootOrderRestorePatch_FirmwareOverrideControlsFullRestore(t *testing.T) {
+	tests := []struct {
+		name               string
+		firmwareOverridden bool
+		currentUEFI        bool
+		wantOps            []map[string]any
+	}{
+		{
+			name:               "target-only preserves later firmware edits",
+			firmwareOverridden: false,
+			wantOps:            nil,
+		},
+		{
+			name:               "target-only preserves later firmware type edits",
+			firmwareOverridden: false,
+			currentUEFI:        true,
+			wantOps:            nil,
+		},
+		{
+			name:               "firmware override restores original settings at the same type",
+			firmwareOverridden: true,
+			wantOps: []map[string]any{{
+				"op":   "replace",
+				"path": "/spec/template/spec/domain/firmware/bootloader",
+				"value": map[string]any{
+					"bios": map[string]any{"useSerial": false},
+				},
+			}},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			vm := builder.NewVirtualMachineBuilder(testNamespace, testVMName).WithTemplate().Build()
+			vm.Spec.Template.Spec.Domain.Firmware = &kubevirtv1.Firmware{
+				Bootloader: &kubevirtv1.Bootloader{BIOS: &kubevirtv1.BIOS{UseSerial: util.Ptr(true)}},
+			}
+			if tc.currentUEFI {
+				vm.Spec.Template.Spec.Domain.Firmware.Bootloader = &kubevirtv1.Bootloader{EFI: &kubevirtv1.EFI{}}
+			}
+			backup := &bmcv1.BootOverrideStatus{
+				Mode:               bmcv1.BootOverrideModeOneshot,
+				OriginalFirmware:   bmcv1.FirmwareTypeLegacy,
+				FirmwareOverridden: tc.firmwareOverridden,
+				OriginalBootloader: &bmcv1.BootloaderBackup{
+					BIOS: &bmcv1.BIOSBootloaderBackup{UseSerial: util.Ptr(false)},
+				},
+			}
+
+			require.Equal(t, tc.wantOps, BuildBootOrderRestorePatch(vm, backup))
+		})
+	}
+}
+
+func TestBuildBootOrderRestorePatch_LegacyFirmwareFallback(t *testing.T) {
+	vm := builder.NewVirtualMachineBuilder(testNamespace, testVMName).WithTemplate().Build()
+	vm.Spec.Template.Spec.Domain.Firmware = &kubevirtv1.Firmware{
+		Bootloader: &kubevirtv1.Bootloader{EFI: &kubevirtv1.EFI{
+			SecureBoot: util.Ptr(true),
+			Persistent: util.Ptr(true),
+		}},
+	}
+	backup := &bmcv1.BootOverrideStatus{
+		Mode:             bmcv1.BootOverrideModeOneshot,
+		OriginalFirmware: bmcv1.FirmwareTypeLegacy,
+	}
+
+	require.Equal(t, []map[string]any{
+		{"op": "add", "path": "/spec/template/spec/domain/firmware/bootloader/bios", "value": map[string]any{}},
+		{"op": "remove", "path": "/spec/template/spec/domain/firmware/bootloader/efi"},
+	}, BuildBootOrderRestorePatch(vm, backup))
+}
+
 func TestVirtualMachineResourceManager_SetFirmwareMode(t *testing.T) {
 	vm := builder.NewVirtualMachineBuilder(testNamespace, testVMName).WithTemplate().Build()
 	fakeVirtClient := kubevirtfake.NewSimpleClientset(vm)
 
 	vmrm := &VirtualMachineResourceManager{
 		virtClient: fakeVirtClient,
+		store:      &failingStateStore{},
 		namespace:  testNamespace,
 		name:       testVMName,
 	}
@@ -2376,6 +2520,131 @@ func TestVirtualMachineResourceManager_SetFirmwareMode(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, updatedVM.Spec.Template.Spec.Domain.Firmware.Bootloader.BIOS)
 	require.Nil(t, updatedVM.Spec.Template.Spec.Domain.Firmware.Bootloader.EFI)
+}
+
+func TestVirtualMachineResourceManager_SetFirmwareModeRejectsReplacedVM(t *testing.T) {
+	vm := builder.NewVirtualMachineBuilder(testNamespace, testVMName).WithTemplate().Build()
+	vm.UID = types.UID("vm-original")
+	virtClient := kubevirtfake.NewSimpleClientset(vm)
+	replacement := vm.DeepCopy()
+	replacement.UID = types.UID("vm-replacement")
+
+	virtClient.PrependReactor("patch", "virtualmachines", func(action k8stesting.Action) (bool, runtime.Object, error) {
+		patch := action.(k8stesting.PatchAction).GetPatch()
+		require.Contains(t, string(patch), `"/metadata/uid"`)
+		require.Contains(t, string(patch), `"vm-original"`)
+
+		tracker := virtClient.Tracker()
+		require.NoError(t, tracker.Delete(action.GetResource(), testNamespace, testVMName))
+		require.NoError(t, tracker.Create(action.GetResource(), replacement, testNamespace))
+		return false, nil, nil
+	})
+	vmrm := &VirtualMachineResourceManager{
+		virtClient: virtClient,
+		store:      &failingStateStore{},
+		namespace:  testNamespace,
+		name:       testVMName,
+	}
+
+	err := vmrm.SetFirmwareMode(context.Background(), FirmwareModeUEFI)
+	require.Error(t, err)
+
+	current, err := virtClient.KubevirtV1().VirtualMachines(testNamespace).
+		Get(context.Background(), testVMName, metav1.GetOptions{})
+	require.NoError(t, err)
+	require.Equal(t, replacement.UID, current.UID)
+	require.Nil(t, current.Spec.Template.Spec.Domain.Firmware)
+}
+
+func TestVirtualMachineResourceManager_SetFirmwareModeMarksActiveOneshot(t *testing.T) {
+	vm := builder.NewVirtualMachineBuilder(testNamespace, testVMName).
+		WithDisk("root", util.Ptr[uint](1)).
+		Build()
+	originalBootloader := &kubevirtv1.Bootloader{BIOS: &kubevirtv1.BIOS{UseSerial: util.Ptr(true)}}
+	vm.Spec.Template.Spec.Domain.Firmware = &kubevirtv1.Firmware{Bootloader: originalBootloader}
+	vm.UID = types.UID("vm-uid")
+	vmi := &kubevirtv1.VirtualMachineInstance{ObjectMeta: metav1.ObjectMeta{
+		Namespace: testNamespace,
+		Name:      testVMName,
+		UID:       types.UID("vmi-current"),
+	}}
+	virtClient := kubevirtfake.NewSimpleClientset(vm, vmi)
+	store := &failingStateStore{override: &bmcv1.BootOverrideStatus{
+		Mode:             bmcv1.BootOverrideModeOneshot,
+		VMUID:            string(vm.UID),
+		VMIUID:           string(vmi.UID),
+		BootOrders:       map[string]uint{"disk:root": 1},
+		OriginalFirmware: bmcv1.FirmwareTypeLegacy,
+		OriginalBootloader: &bmcv1.BootloaderBackup{
+			BIOS: &bmcv1.BIOSBootloaderBackup{UseSerial: util.Ptr(true)},
+		},
+	}}
+	vmrm := &VirtualMachineResourceManager{
+		virtClient: virtClient,
+		store:      store,
+		namespace:  testNamespace,
+		name:       testVMName,
+	}
+
+	require.NoError(t, vmrm.SetFirmwareMode(context.Background(), FirmwareModeUEFI))
+	require.True(t, store.override.FirmwareOverridden)
+
+	require.NoError(t, vmrm.ClearBootOverrides(context.Background()))
+	restoredVM, err := virtClient.KubevirtV1().VirtualMachines(testNamespace).
+		Get(context.Background(), testVMName, metav1.GetOptions{})
+	require.NoError(t, err)
+	require.Equal(t, originalBootloader, restoredVM.Spec.Template.Spec.Domain.Firmware.Bootloader)
+}
+
+func TestVirtualMachineResourceManager_SetFirmwareModeReconcilesConsumedOneshot(t *testing.T) {
+	vm := builder.NewVirtualMachineBuilder(testNamespace, testVMName).
+		WithDisk("root", util.Ptr[uint](2)).
+		Build()
+	vm.UID = types.UID("vm-uid")
+	vm.Spec.Template.Spec.Domain.Firmware = &kubevirtv1.Firmware{
+		Bootloader: &kubevirtv1.Bootloader{EFI: &kubevirtv1.EFI{}},
+	}
+	vmi := &kubevirtv1.VirtualMachineInstance{ObjectMeta: metav1.ObjectMeta{
+		Namespace: testNamespace,
+		Name:      testVMName,
+		UID:       types.UID("vmi-current"),
+	}}
+	virtClient := kubevirtfake.NewSimpleClientset(vm, vmi)
+	store := &failingStateStore{override: &bmcv1.BootOverrideStatus{
+		Mode:               bmcv1.BootOverrideModeOneshot,
+		VMUID:              string(vm.UID),
+		VMIUID:             "vmi-old",
+		BootOrders:         map[string]uint{"disk:root": 1},
+		OriginalFirmware:   bmcv1.FirmwareTypeLegacy,
+		FirmwareOverridden: true,
+		OriginalBootloader: &bmcv1.BootloaderBackup{
+			BIOS: &bmcv1.BIOSBootloaderBackup{UseSerial: util.Ptr(true)},
+		},
+	}}
+	vmrm := &VirtualMachineResourceManager{
+		virtClient: virtClient,
+		store:      store,
+		namespace:  testNamespace,
+		name:       testVMName,
+	}
+
+	require.NoError(t, vmrm.SetFirmwareMode(context.Background(), FirmwareModeUEFI))
+	require.Nil(t, store.override)
+	updatedVM, err := virtClient.KubevirtV1().VirtualMachines(testNamespace).
+		Get(context.Background(), testVMName, metav1.GetOptions{})
+	require.NoError(t, err)
+	require.Equal(t, util.Ptr[uint](1), updatedVM.Spec.Template.Spec.Domain.Devices.Disks[0].BootOrder)
+	require.Nil(t, updatedVM.Spec.Template.Spec.Domain.Firmware.Bootloader.BIOS)
+	require.NotNil(t, updatedVM.Spec.Template.Spec.Domain.Firmware.Bootloader.EFI)
+
+	active, err := vmrm.ReconcileBootOverride(context.Background())
+	require.NoError(t, err)
+	require.False(t, active)
+	unchangedVM, err := virtClient.KubevirtV1().VirtualMachines(testNamespace).
+		Get(context.Background(), testVMName, metav1.GetOptions{})
+	require.NoError(t, err)
+	require.Equal(t, updatedVM.Spec.Template.Spec.Domain.Firmware.Bootloader,
+		unchangedVM.Spec.Template.Spec.Domain.Firmware.Bootloader)
 }
 
 func TestBuildFirmwarePatch(t *testing.T) {

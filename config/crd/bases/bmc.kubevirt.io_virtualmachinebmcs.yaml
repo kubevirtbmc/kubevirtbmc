@@ -207,6 +207,11 @@ spec:
                       counts from 1), which distinguishes it from devices added after the
                       backup was taken.
                     type: object
+                  firmwareOverridden:
+                    description: |-
+                      FirmwareOverridden records whether any oneshot request applied a firmware
+                      patch. Target-only overrides leave later firmware edits untouched.
+                    type: boolean
                   mode:
                     description: BootOverrideMode is the persistence mode of a boot
                       override.
@@ -214,10 +219,34 @@ spec:
                     - Oneshot
                     - Persistent
                     type: string
+                  originalBootloader:
+                    description: |-
+                      OriginalBootloader records the complete VM bootloader when the oneshot
+                      backup was taken, including unset optional fields. It is restored only
+                      when FirmwareOverridden is set.
+                    properties:
+                      bios:
+                        description: BIOSBootloaderBackup captures optional BIOS bootloader
+                          settings.
+                        properties:
+                          useSerial:
+                            type: boolean
+                        type: object
+                      efi:
+                        description: EFIBootloaderBackup captures optional EFI bootloader
+                          settings.
+                        properties:
+                          persistent:
+                            type: boolean
+                          secureBoot:
+                            type: boolean
+                        type: object
+                    type: object
                   originalFirmware:
                     description: |-
                       OriginalFirmware records the VM firmware bootloader type when the
-                      oneshot backup was taken.
+                      oneshot backup was taken. It is the restoration fallback for records
+                      written before OriginalBootloader existed.
                     enum:
                     - Legacy
                     - UEFI
