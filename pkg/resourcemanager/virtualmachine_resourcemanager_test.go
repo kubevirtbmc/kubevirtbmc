@@ -995,6 +995,7 @@ func TestVirtualMachineResourceManager_GetComputerSystemPowerState(t *testing.T)
 		hasVMI        bool
 		vmiPhase      kubevirtv1.VirtualMachineInstancePhase
 		vmiConditions []kubevirtv1.VirtualMachineInstanceCondition
+		deleting      bool
 		expected      server.ResourcePowerState
 	}{
 		{name: "running VM", printable: kubevirtv1.VirtualMachineStatusRunning, expected: server.RESOURCEPOWERSTATE_ON},
@@ -1011,9 +1012,19 @@ func TestVirtualMachineResourceManager_GetComputerSystemPowerState(t *testing.T)
 			hasVMI: true, vmiPhase: kubevirtv1.Failed, expected: server.RESOURCEPOWERSTATE_ON,
 		},
 		{
-			name:      "stopped Always VM without VMI is off",
+			name:      "stopped Always VM without VMI is on",
 			printable: kubevirtv1.VirtualMachineStatusStopped, runStrategy: kubevirtv1.RunStrategyAlways,
-			expected: server.RESOURCEPOWERSTATE_OFF,
+			expected: server.RESOURCEPOWERSTATE_ON,
+		},
+		{
+			name:      "stopped Always VM with scheduling VMI is on",
+			printable: kubevirtv1.VirtualMachineStatusStopped, runStrategy: kubevirtv1.RunStrategyAlways,
+			hasVMI: true, vmiPhase: kubevirtv1.Scheduling, expected: server.RESOURCEPOWERSTATE_ON,
+		},
+		{
+			name:      "stopped Always VM being deleted with succeeded VMI is off",
+			printable: kubevirtv1.VirtualMachineStatusStopped, runStrategy: kubevirtv1.RunStrategyAlways,
+			deleting: true, hasVMI: true, vmiPhase: kubevirtv1.Succeeded, expected: server.RESOURCEPOWERSTATE_OFF,
 		},
 		{
 			name:      "stopped Halted VM with succeeded VMI stays off",
@@ -1024,6 +1035,11 @@ func TestVirtualMachineResourceManager_GetComputerSystemPowerState(t *testing.T)
 			name:      "stopped RerunOnFailure VM with succeeded VMI stays off",
 			printable: kubevirtv1.VirtualMachineStatusStopped, runStrategy: kubevirtv1.RunStrategyRerunOnFailure,
 			hasVMI: true, vmiPhase: kubevirtv1.Succeeded, expected: server.RESOURCEPOWERSTATE_OFF,
+		},
+		{
+			name:      "stopped RerunOnFailure VM without VMI stays off",
+			printable: kubevirtv1.VirtualMachineStatusStopped, runStrategy: kubevirtv1.RunStrategyRerunOnFailure,
+			expected: server.RESOURCEPOWERSTATE_OFF,
 		},
 		{
 			name:      "stopped RerunOnFailure VM with failed VMI is on between restarts",
@@ -1150,6 +1166,10 @@ func TestVirtualMachineResourceManager_GetComputerSystemPowerState(t *testing.T)
 			vm.Status.Ready = tc.ready
 			if tc.runStrategy != "" {
 				vm.Spec.RunStrategy = &tc.runStrategy
+			}
+			if tc.deleting {
+				now := metav1.Now()
+				vm.DeletionTimestamp = &now
 			}
 			vm.Status.StateChangeRequests = tc.stateChanges
 			objects := []runtime.Object{vm}

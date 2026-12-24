@@ -227,14 +227,13 @@ func (m *VirtualMachineResourceManager) getComputerSystemPowerState(
 	case kubevirtv1.VirtualMachineStatusRunning, kubevirtv1.VirtualMachineStatusMigrating:
 		return server.RESOURCEPOWERSTATE_ON, nil
 	case kubevirtv1.VirtualMachineStatusStopped:
-		if vmiRestartExpected(vm, vmi) {
+		if alwaysPowerOn(vm) || vmiRestartExpected(vm, vmi) {
 			return server.RESOURCEPOWERSTATE_ON, nil
 		}
 		return server.RESOURCEPOWERSTATE_OFF, nil
 	case kubevirtv1.VirtualMachineStatusCrashLoopBackOff:
 		// KubeVirt retries once the backoff expires.
-		if rs, err := vm.RunStrategy(); err == nil && rs == kubevirtv1.RunStrategyAlways &&
-			(vmi == nil || vmi.IsFinal()) {
+		if alwaysPowerOn(vm) {
 			return server.RESOURCEPOWERSTATE_ON, nil
 		}
 	case kubevirtv1.VirtualMachineStatusPaused:
@@ -298,28 +297,26 @@ func (m *VirtualMachineResourceManager) getComputerSystemPowerState(
 	}
 }
 
-// vmiRestartExpected reports whether KubeVirt is about to replace a final VMI
-// with a new one: RunStrategyAlways always does, RunStrategyRerunOnFailure
-// only after a failure. The VM reads as Stopped in this window, but it is only
-// between two starts: reporting Off would tell clients there is nothing left
-// to power off, and KubeVirt would boot the VM again behind their back
-// (issue #342).
+// alwaysPowerOn reports whether the VM is set to always run and is not being
+// deleted. KubeVirt then restores the VM on its own after any guest shutdown or
+// failed start, so reporting Off in the gap between VMIs would make clients skip
+// the power-off that keeps it halted (issue #342).
+func alwaysPowerOn(vm *kubevirtv1.VirtualMachine) bool {
+	rs, err := vm.RunStrategy()
+	return err == nil && rs == kubevirtv1.RunStrategyAlways && vm.DeletionTimestamp == nil
+}
+
+// vmiRestartExpected reports whether KubeVirt is about to replace a failed VMI
+// under RunStrategyRerunOnFailure. The VM reads as Stopped in this window, but
+// it is only between two starts: reporting Off would tell clients there is
+// nothing left to power off, and KubeVirt would boot the VM again behind their
+// back (issue #342).
 func vmiRestartExpected(vm *kubevirtv1.VirtualMachine, vmi *kubevirtv1.VirtualMachineInstance) bool {
-	if vmi == nil || !vmi.IsFinal() {
+	if vmi == nil || !vmi.IsFinal() || vmi.Status.Phase != kubevirtv1.Failed {
 		return false
 	}
 	rs, err := vm.RunStrategy()
-	if err != nil {
-		return false
-	}
-	switch rs {
-	case kubevirtv1.RunStrategyAlways:
-		return true
-	case kubevirtv1.RunStrategyRerunOnFailure:
-		return vmi.Status.Phase == kubevirtv1.Failed
-	default:
-		return false
-	}
+	return err == nil && rs == kubevirtv1.RunStrategyRerunOnFailure
 }
 
 func (m *VirtualMachineResourceManager) GetManager(ctx context.Context) (ManagerInterface, error) {
@@ -628,8 +625,7 @@ func (m *VirtualMachineResourceManager) GetPowerStatus(ctx context.Context) (boo
 		return false, err
 	}
 
-	// KubeVirt keeps an Always VM running, so it stays on between two starts (#342).
-	if rs, err := vm.RunStrategy(); err == nil && rs == kubevirtv1.RunStrategyAlways && vm.DeletionTimestamp == nil {
+	if alwaysPowerOn(vm) {
 		return true, nil
 	}
 
