@@ -363,27 +363,16 @@ func (h *handler) PatchComputerSystem(ctx context.Context, computerSystemPatch *
 		return nil
 	}
 
-	if bootDevice == "" {
-		// Target omitted with an explicit duration: keep the current target.
-		flags, err := h.rm.GetBootFlags(ctx)
-		if err != nil {
-			return err
-		}
-		if flags == nil || flags.BootDevice == "" {
-			return errors.New("current boot source override target is unavailable")
-		}
-		bootDevice = flags.BootDevice
-	}
-
 	opts := &resourcemanager.BootOptions{Mode: bootMode}
 	if hasFirmwareMode {
 		efiBoot := firmwareMode == resourcemanager.FirmwareModeUEFI
 		opts.EFIBoot = &efiBoot
 	}
-	if err := h.rm.SetBootDevice(ctx, bootDevice, opts); err != nil {
-		return err
+	if bootDevice == "" {
+		// Target omitted with an explicit duration: keep the current target.
+		return h.rm.UpdateBootOverride(ctx, opts)
 	}
-	return nil
+	return h.rm.SetBootDevice(ctx, bootDevice, opts)
 }
 
 func redfishFirmwareMode(mode server.ComputerSystemV1220BootSourceOverrideMode) (resourcemanager.FirmwareMode, bool) {

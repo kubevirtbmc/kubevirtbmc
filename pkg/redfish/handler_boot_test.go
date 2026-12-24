@@ -10,19 +10,18 @@ import (
 	bmcv1 "kubevirt.io/kubevirtbmc/api/bmc/v1beta1"
 	"kubevirt.io/kubevirtbmc/pkg/generated/redfish/server"
 	"kubevirt.io/kubevirtbmc/pkg/resourcemanager"
+	"kubevirt.io/kubevirtbmc/pkg/util"
 )
 
-func expectGetBootFlags(
+func expectUpdateBootOverride(
 	mockRM *resourcemanager.MockResourceManager,
-	device resourcemanager.BootDevice,
 	mode resourcemanager.BootMode,
-	overrideActive bool,
+	efiBoot *bool,
+	returnErr error,
 ) {
-	mockRM.EXPECT().GetBootFlags(gomock.Any()).Return(&resourcemanager.BootFlagsState{
-		BootDevice:     device,
-		Mode:           mode,
-		OverrideActive: overrideActive,
-	}, nil)
+	mockRM.EXPECT().
+		UpdateBootOverride(gomock.Any(), &resourcemanager.BootOptions{Mode: mode, EFIBoot: efiBoot}).
+		Return(returnErr)
 }
 
 func TestPatchComputerSystemOmittedTarget(t *testing.T) {
@@ -56,8 +55,7 @@ func TestPatchComputerSystemOmittedTarget(t *testing.T) {
 				BootSourceOverrideMode:    server.COMPUTERSYSTEMV1220BOOTSOURCEOVERRIDEMODE_UEFI,
 			},
 			mockSetup: func() {
-				expectGetBootFlags(mockRM, resourcemanager.BootDevicePxe, resourcemanager.BootModeOneshot, true)
-				expectSetBootDeviceWithEFI(t, mockRM, resourcemanager.BootDevicePxe, resourcemanager.BootModePersistent, true, nil)
+				expectUpdateBootOverride(mockRM, resourcemanager.BootModePersistent, util.Ptr(true), nil)
 			},
 			expectError: false,
 		},
@@ -68,8 +66,7 @@ func TestPatchComputerSystemOmittedTarget(t *testing.T) {
 				BootSourceOverrideMode:    server.COMPUTERSYSTEMV1220BOOTSOURCEOVERRIDEMODE_UEFI,
 			},
 			mockSetup: func() {
-				expectGetBootFlags(mockRM, resourcemanager.BootDevicePxe, resourcemanager.BootModePersistent, true)
-				expectSetBootDeviceWithEFI(t, mockRM, resourcemanager.BootDevicePxe, resourcemanager.BootModeOneshot, true, nil)
+				expectUpdateBootOverride(mockRM, resourcemanager.BootModeOneshot, util.Ptr(true), nil)
 			},
 			expectError: false,
 		},
@@ -79,8 +76,7 @@ func TestPatchComputerSystemOmittedTarget(t *testing.T) {
 				BootSourceOverrideEnabled: server.COMPUTERSYSTEMV1220BOOTSOURCEOVERRIDEENABLED_CONTINUOUS,
 			},
 			mockSetup: func() {
-				expectGetBootFlags(mockRM, resourcemanager.BootDevicePxe, resourcemanager.BootModeOneshot, true)
-				expectSetBootDevice(t, mockRM, resourcemanager.BootDevicePxe, resourcemanager.BootModePersistent, nil)
+				expectUpdateBootOverride(mockRM, resourcemanager.BootModePersistent, nil, nil)
 			},
 			expectError: false,
 		},
@@ -90,41 +86,18 @@ func TestPatchComputerSystemOmittedTarget(t *testing.T) {
 				BootSourceOverrideEnabled: server.COMPUTERSYSTEMV1220BOOTSOURCEOVERRIDEENABLED_ONCE,
 			},
 			mockSetup: func() {
-				expectGetBootFlags(mockRM, resourcemanager.BootDevicePxe, resourcemanager.BootModePersistent, true)
-				expectSetBootDevice(t, mockRM, resourcemanager.BootDevicePxe, resourcemanager.BootModeOneshot, nil)
+				expectUpdateBootOverride(mockRM, resourcemanager.BootModeOneshot, nil, nil)
 			},
 			expectError: false,
 		},
 		{
-			name: "once without active override uses the reported target",
-			boot: server.ComputerSystemV1220Boot{
-				BootSourceOverrideEnabled: server.COMPUTERSYSTEMV1220BOOTSOURCEOVERRIDEENABLED_ONCE,
-			},
-			mockSetup: func() {
-				expectGetBootFlags(mockRM, resourcemanager.BootDeviceHdd, resourcemanager.BootModePersistent, false)
-				expectSetBootDevice(t, mockRM, resourcemanager.BootDeviceHdd, resourcemanager.BootModeOneshot, nil)
-			},
-			expectError: false,
-		},
-		{
-			name: "once with mode fails when no current target is reported",
+			name: "once with mode returns the update error",
 			boot: server.ComputerSystemV1220Boot{
 				BootSourceOverrideEnabled: server.COMPUTERSYSTEMV1220BOOTSOURCEOVERRIDEENABLED_ONCE,
 				BootSourceOverrideMode:    server.COMPUTERSYSTEMV1220BOOTSOURCEOVERRIDEMODE_UEFI,
 			},
 			mockSetup: func() {
-				expectGetBootFlags(mockRM, "", resourcemanager.BootModePersistent, false)
-			},
-			expectError: true,
-		},
-		{
-			name: "once with mode fails when the current target cannot be read",
-			boot: server.ComputerSystemV1220Boot{
-				BootSourceOverrideEnabled: server.COMPUTERSYSTEMV1220BOOTSOURCEOVERRIDEENABLED_ONCE,
-				BootSourceOverrideMode:    server.COMPUTERSYSTEMV1220BOOTSOURCEOVERRIDEMODE_UEFI,
-			},
-			mockSetup: func() {
-				mockRM.EXPECT().GetBootFlags(gomock.Any()).Return(nil, assert.AnError)
+				expectUpdateBootOverride(mockRM, resourcemanager.BootModeOneshot, util.Ptr(true), assert.AnError)
 			},
 			expectError: true,
 		},
