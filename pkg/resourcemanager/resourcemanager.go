@@ -4,6 +4,7 @@ import (
 	"context"
 
 	bmcv1 "kubevirt.io/kubevirtbmc/api/bmc/v1beta1"
+	"kubevirt.io/kubevirtbmc/pkg/generated/redfish/server"
 )
 
 type BootDevice string
@@ -58,6 +59,8 @@ type ResourceManager interface {
 	GetBootFlags(ctx context.Context) (*BootFlagsState, error)
 	GetBootOverride(ctx context.Context) (*bmcv1.BootOverrideStatus, error)
 	GetComputerSystem(ctx context.Context) (ComputerSystemInterface, error)
+	GetOperatingSystem(ctx context.Context) (*server.OperatingSystemV101OperatingSystem, error)
+	GetSimpleStorage(ctx context.Context) (*server.SimpleStorageV131SimpleStorage, error)
 	GetManager(ctx context.Context) (ManagerInterface, error)
 	GetVirtualMedia(ctx context.Context) (VirtualMediaInterface, error)
 

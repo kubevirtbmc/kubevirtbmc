@@ -150005,7 +150005,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: http://redfish.dmtf.org/schemas/v1/SimpleStorageCollection.yaml#/components/schemas/SimpleStorageCollection_SimpleStorageCollection
+                $ref: ./schemas/SimpleStorageCollection.yaml#/components/schemas/SimpleStorageCollection_SimpleStorageCollection
           description: The response contains a representation of the SimpleStorageCollection
             resource
         default:
@@ -150034,7 +150034,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: http://redfish.dmtf.org/schemas/v1/SimpleStorage.v1_3_1.yaml#/components/schemas/SimpleStorage_v1_3_1_SimpleStorage
+                $ref: ./schemas/SimpleStorage.v1_3_1.yaml#/components/schemas/SimpleStorage_v1_3_1_SimpleStorage
           description: The response contains a representation of the SimpleStorage
             resource
         default:

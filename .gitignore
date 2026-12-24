@@ -31,4 +31,7 @@ hack/DSP8010_*
 # Local Redfish interop validator output (make redfish-interop)
 logs/
 
+# E2E diagnostics and sanitized BMC call traces
+artifacts/
+
 hack/redfish/spec/.trimmed.openapi.yaml
