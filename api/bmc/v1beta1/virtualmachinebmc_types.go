@@ -253,9 +253,15 @@ type BootOverrideStatus struct {
 	BootOrders map[string]uint `json:"bootOrders,omitempty"`
 
 	// OriginalBootloader records the complete VM bootloader when the oneshot
-	// backup was taken, including unset optional fields.
+	// backup was taken, including unset optional fields. It is restored only
+	// when FirmwareOverridden is set.
 	// +optional
 	OriginalBootloader *BootloaderBackup `json:"originalBootloader,omitempty"`
+
+	// FirmwareOverridden records whether any oneshot request applied a firmware
+	// patch. Target-only overrides leave later firmware edits untouched.
+	// +optional
+	FirmwareOverridden bool `json:"firmwareOverridden,omitempty"`
 
 	// OriginalFirmware records the VM firmware bootloader type when the
 	// oneshot backup was taken. It is the restoration fallback for records

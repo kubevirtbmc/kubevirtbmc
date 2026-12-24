@@ -2206,6 +2206,7 @@ func TestVirtualMachineResourceManager_SetBootDeviceAllowsFirmwareTemplateChange
 	require.NotNil(t, saved)
 	require.Empty(t, saved.VMIUID, "VMIUID should be empty because no VMI exists in the test") // VM was not running
 	require.Equal(t, bmcv1.FirmwareTypeLegacy, saved.OriginalFirmware)
+	require.True(t, saved.FirmwareOverridden)
 	require.Equal(t, &bmcv1.BootloaderBackup{}, saved.OriginalBootloader)
 	require.Contains(t, saved.BootOrders, "disk:disk")
 	require.Zero(t, saved.BootOrders["disk:disk"], "0 means device existed without bootOrder")
@@ -2255,6 +2256,7 @@ func TestVirtualMachineResourceManager_DoubleOneshotPreservesOriginalBackup(t *t
 	backup, err := vmrm.GetBootOverride(context.Background())
 	require.NoError(t, err)
 	require.NotNil(t, backup)
+	require.False(t, backup.FirmwareOverridden)
 	require.Equal(t, uint(1), backup.BootOrders["disk:disk"])
 	require.Equal(t, uint(2), backup.BootOrders["interface:iface"])
 	require.Equal(t, uint(3), backup.BootOrders["cdrom:cdrom"])
@@ -2321,6 +2323,7 @@ func TestVirtualMachineResourceManager_DoubleOneshotRestoresLateFirmwareChange(t
 	require.NoError(t, err)
 	require.Equal(t, bmcv1.FirmwareTypeLegacy, backup.OriginalFirmware,
 		"firmware must be recorded even when the first oneshot does not change it")
+	require.False(t, backup.FirmwareOverridden)
 	require.Equal(t, &bmcv1.BootloaderBackup{
 		BIOS: &bmcv1.BIOSBootloaderBackup{UseSerial: util.Ptr(true)},
 	}, backup.OriginalBootloader)
@@ -2336,6 +2339,7 @@ func TestVirtualMachineResourceManager_DoubleOneshotRestoresLateFirmwareChange(t
 	require.NoError(t, err)
 	require.Equal(t, bmcv1.FirmwareTypeLegacy, backup.OriginalFirmware,
 		"original BIOS firmware must survive the second oneshot")
+	require.True(t, backup.FirmwareOverridden)
 	require.Equal(t, &bmcv1.BootloaderBackup{
 		BIOS: &bmcv1.BIOSBootloaderBackup{UseSerial: util.Ptr(true)},
 	}, backup.OriginalBootloader, "the first bootloader snapshot must survive repeated oneshots")
@@ -2409,6 +2413,50 @@ func TestBuildBootOrderRestorePatch_SkipsUnchangedFirmware(t *testing.T) {
 
 	for _, op := range BuildBootOrderRestorePatch(vm, backup) {
 		require.NotContains(t, op["path"], "firmware")
+	}
+}
+
+func TestBuildBootOrderRestorePatch_FirmwareOverrideControlsFullRestore(t *testing.T) {
+	tests := []struct {
+		name               string
+		firmwareOverridden bool
+		wantOps            []map[string]any
+	}{
+		{
+			name:               "target-only preserves later firmware edits",
+			firmwareOverridden: false,
+			wantOps:            nil,
+		},
+		{
+			name:               "firmware override restores original settings at the same type",
+			firmwareOverridden: true,
+			wantOps: []map[string]any{{
+				"op":   "replace",
+				"path": "/spec/template/spec/domain/firmware/bootloader",
+				"value": map[string]any{
+					"bios": map[string]any{"useSerial": false},
+				},
+			}},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			vm := builder.NewVirtualMachineBuilder(testNamespace, testVMName).WithTemplate().Build()
+			vm.Spec.Template.Spec.Domain.Firmware = &kubevirtv1.Firmware{
+				Bootloader: &kubevirtv1.Bootloader{BIOS: &kubevirtv1.BIOS{UseSerial: util.Ptr(true)}},
+			}
+			backup := &bmcv1.BootOverrideStatus{
+				Mode:               bmcv1.BootOverrideModeOneshot,
+				OriginalFirmware:   bmcv1.FirmwareTypeLegacy,
+				FirmwareOverridden: tc.firmwareOverridden,
+				OriginalBootloader: &bmcv1.BootloaderBackup{
+					BIOS: &bmcv1.BIOSBootloaderBackup{UseSerial: util.Ptr(false)},
+				},
+			}
+
+			require.Equal(t, tc.wantOps, BuildBootOrderRestorePatch(vm, backup))
+		})
 	}
 }
 
@@ -2498,6 +2546,46 @@ func TestVirtualMachineResourceManager_SetFirmwareModeRejectsReplacedVM(t *testi
 	require.Nil(t, current.Spec.Template.Spec.Domain.Firmware)
 }
 
+func TestVirtualMachineResourceManager_SetFirmwareModeMarksActiveOneshot(t *testing.T) {
+	vm := builder.NewVirtualMachineBuilder(testNamespace, testVMName).
+		WithDisk("root", util.Ptr[uint](1)).
+		Build()
+	originalBootloader := &kubevirtv1.Bootloader{BIOS: &kubevirtv1.BIOS{UseSerial: util.Ptr(true)}}
+	vm.Spec.Template.Spec.Domain.Firmware = &kubevirtv1.Firmware{Bootloader: originalBootloader}
+	vm.UID = types.UID("vm-uid")
+	vmi := &kubevirtv1.VirtualMachineInstance{ObjectMeta: metav1.ObjectMeta{
+		Namespace: testNamespace,
+		Name:      testVMName,
+		UID:       types.UID("vmi-current"),
+	}}
+	virtClient := kubevirtfake.NewSimpleClientset(vm, vmi)
+	store := &failingStateStore{override: &bmcv1.BootOverrideStatus{
+		Mode:             bmcv1.BootOverrideModeOneshot,
+		VMUID:            string(vm.UID),
+		VMIUID:           string(vmi.UID),
+		BootOrders:       map[string]uint{"disk:root": 1},
+		OriginalFirmware: bmcv1.FirmwareTypeLegacy,
+		OriginalBootloader: &bmcv1.BootloaderBackup{
+			BIOS: &bmcv1.BIOSBootloaderBackup{UseSerial: util.Ptr(true)},
+		},
+	}}
+	vmrm := &VirtualMachineResourceManager{
+		virtClient: virtClient,
+		store:      store,
+		namespace:  testNamespace,
+		name:       testVMName,
+	}
+
+	require.NoError(t, vmrm.SetFirmwareMode(context.Background(), FirmwareModeUEFI))
+	require.True(t, store.override.FirmwareOverridden)
+
+	require.NoError(t, vmrm.ClearBootOverrides(context.Background()))
+	restoredVM, err := virtClient.KubevirtV1().VirtualMachines(testNamespace).
+		Get(context.Background(), testVMName, metav1.GetOptions{})
+	require.NoError(t, err)
+	require.Equal(t, originalBootloader, restoredVM.Spec.Template.Spec.Domain.Firmware.Bootloader)
+}
+
 func TestVirtualMachineResourceManager_SetFirmwareModeReconcilesConsumedOneshot(t *testing.T) {
 	vm := builder.NewVirtualMachineBuilder(testNamespace, testVMName).
 		WithDisk("root", util.Ptr[uint](2)).
@@ -2513,11 +2601,12 @@ func TestVirtualMachineResourceManager_SetFirmwareModeReconcilesConsumedOneshot(
 	}}
 	virtClient := kubevirtfake.NewSimpleClientset(vm, vmi)
 	store := &failingStateStore{override: &bmcv1.BootOverrideStatus{
-		Mode:             bmcv1.BootOverrideModeOneshot,
-		VMUID:            string(vm.UID),
-		VMIUID:           "vmi-old",
-		BootOrders:       map[string]uint{"disk:root": 1},
-		OriginalFirmware: bmcv1.FirmwareTypeLegacy,
+		Mode:               bmcv1.BootOverrideModeOneshot,
+		VMUID:              string(vm.UID),
+		VMIUID:             "vmi-old",
+		BootOrders:         map[string]uint{"disk:root": 1},
+		OriginalFirmware:   bmcv1.FirmwareTypeLegacy,
+		FirmwareOverridden: true,
 		OriginalBootloader: &bmcv1.BootloaderBackup{
 			BIOS: &bmcv1.BIOSBootloaderBackup{UseSerial: util.Ptr(true)},
 		},

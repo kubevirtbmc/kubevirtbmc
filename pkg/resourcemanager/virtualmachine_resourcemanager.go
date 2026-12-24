@@ -887,8 +887,11 @@ func (m *VirtualMachineResourceManager) SetBootDevice(ctx context.Context, bootD
 
 	// KubeVirt accepts template changes on running VMs and marks them
 	// RestartRequired when needed.
+	firmwareOverridden := false
 	if opts.EFIBoot != nil {
-		patchOps = append(patchOps, BuildFirmwarePatch(vm, *opts.EFIBoot)...)
+		firmwarePatch := BuildFirmwarePatch(vm, *opts.EFIBoot)
+		firmwareOverridden = len(firmwarePatch) > 0
+		patchOps = append(patchOps, firmwarePatch...)
 	}
 	patchOps = guardVMUID(vm, patchOps)
 
@@ -905,7 +908,7 @@ func (m *VirtualMachineResourceManager) SetBootDevice(ctx context.Context, bootD
 		return fmt.Errorf("failed to read existing boot override: %w", err)
 	}
 
-	stateChanged, err := m.handleBootOrderBackup(ctx, vm, disks, ifaces, opts, currentVMIUID, previousOverride)
+	stateChanged, err := m.handleBootOrderBackup(ctx, vm, disks, ifaces, opts, currentVMIUID, previousOverride, firmwareOverridden)
 	if err != nil {
 		return err
 	}
@@ -937,6 +940,7 @@ func (m *VirtualMachineResourceManager) handleBootOrderBackup(
 	opts *BootOptions,
 	currentVMIUID string,
 	existing *bmcv1.BootOverrideStatus,
+	firmwareOverridden bool,
 ) (bool, error) {
 	switch opts.Mode {
 	case BootModeOneshot:
@@ -945,13 +949,14 @@ func (m *VirtualMachineResourceManager) handleBootOrderBackup(
 		// state to restore. A persistent marker carries no boot order
 		// data, so overwrite it with a fresh backup.
 		if existing != nil && existing.Mode != bmcv1.BootOverrideModePersistent {
-			return false, nil
+			return m.markFirmwareOverriddenLocked(ctx, existing, firmwareOverridden)
 		}
 
 		override := &bmcv1.BootOverrideStatus{
-			Mode:       bmcv1.BootOverrideModeOneshot,
-			VMUID:      string(vm.UID),
-			BootOrders: make(map[string]uint),
+			Mode:               bmcv1.BootOverrideModeOneshot,
+			VMUID:              string(vm.UID),
+			BootOrders:         make(map[string]uint),
+			FirmwareOverridden: firmwareOverridden,
 		}
 
 		// A VMI UID change after this backup means the oneshot was consumed.
@@ -987,6 +992,23 @@ func (m *VirtualMachineResourceManager) handleBootOrderBackup(
 		return true, nil
 	}
 	return false, nil
+}
+
+func (m *VirtualMachineResourceManager) markFirmwareOverriddenLocked(
+	ctx context.Context,
+	override *bmcv1.BootOverrideStatus,
+	firmwareOverridden bool,
+) (bool, error) {
+	if !firmwareOverridden || override == nil ||
+		override.Mode != bmcv1.BootOverrideModeOneshot || override.FirmwareOverridden {
+		return false, nil
+	}
+	updated := override.DeepCopy()
+	updated.FirmwareOverridden = true
+	if err := m.saveBootOverrideLocked(ctx, updated); err != nil {
+		return false, fmt.Errorf("failed to save boot override: %w", err)
+	}
+	return true, nil
 }
 
 // updateComputerSystemBootState updates the Redfish ComputerSystem model
@@ -1047,8 +1069,22 @@ func (m *VirtualMachineResourceManager) SetFirmwareMode(ctx context.Context, mod
 			return fmt.Errorf("failed to marshal JSON patch: %w", err)
 		}
 
+		previousOverride, err := m.GetBootOverride(ctx)
+		if err != nil {
+			return fmt.Errorf("failed to read existing boot override: %w", err)
+		}
+		stateChanged, err := m.markFirmwareOverriddenLocked(ctx, previousOverride, true)
+		if err != nil {
+			return err
+		}
+
 		if _, err := m.virtClient.KubevirtV1().VirtualMachines(m.namespace).
 			Patch(ctx, m.name, types.JSONPatchType, patchData, metav1.PatchOptions{}); err != nil {
+			if stateChanged {
+				if rollbackErr := m.restoreBootOverrideStateLocked(ctx, previousOverride); rollbackErr != nil {
+					return fmt.Errorf("failed to patch VM firmware mode: %w; failed to restore boot override state: %v", err, rollbackErr)
+				}
+			}
 			return fmt.Errorf("failed to patch VM firmware mode: %w", err)
 		}
 	}
@@ -1519,10 +1555,11 @@ func BuildBootOrderRestorePatch(vm *kubevirtv1.VirtualMachine, backup *bmcv1.Boo
 		)...)
 	}
 
-	if backup.OriginalBootloader != nil {
+	if backup.FirmwareOverridden && backup.OriginalBootloader != nil {
 		patchOps = append(patchOps, buildBootloaderRestorePatch(vm, backup.OriginalBootloader)...)
 	} else if backup.OriginalFirmware != "" && currentFirmwareType(vm) != backup.OriginalFirmware {
-		// Records without a full snapshot retain the original type-only restore.
+		// Records without a full snapshot or a firmware override retain the
+		// original type-only restore.
 		patchOps = append(patchOps, BuildFirmwarePatch(vm, backup.OriginalFirmware == bmcv1.FirmwareTypeUEFI)...)
 	}
 

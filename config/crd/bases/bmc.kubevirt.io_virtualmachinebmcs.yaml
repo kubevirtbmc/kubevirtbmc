@@ -207,6 +207,11 @@ spec:
                       counts from 1), which distinguishes it from devices added after the
                       backup was taken.
                     type: object
+                  firmwareOverridden:
+                    description: |-
+                      FirmwareOverridden records whether any oneshot request applied a firmware
+                      patch. Target-only overrides leave later firmware edits untouched.
+                    type: boolean
                   mode:
                     description: BootOverrideMode is the persistence mode of a boot
                       override.
@@ -217,7 +222,8 @@ spec:
                   originalBootloader:
                     description: |-
                       OriginalBootloader records the complete VM bootloader when the oneshot
-                      backup was taken, including unset optional fields.
+                      backup was taken, including unset optional fields. It is restored only
+                      when FirmwareOverridden is set.
                     properties:
                       bios:
                         description: BIOSBootloaderBackup captures optional BIOS bootloader
