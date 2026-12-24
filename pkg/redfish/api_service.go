@@ -296,6 +296,18 @@ func (s *APIService) RedfishV1SystemsComputerSystemIdGet(ctx context.Context, co
 // RedfishV1SystemsComputerSystemIdPatch -
 func (s *APIService) RedfishV1SystemsComputerSystemIdPatch(ctx context.Context, computerSystemId string, computerSystemV1220ComputerSystem server.ComputerSystemV1220ComputerSystem) (server.ImplResponse, error) {
 	if err := s.handler.PatchComputerSystem(ctx, &computerSystemV1220ComputerSystem); err != nil {
+		if errors.Is(err, errUnsupportedBootTarget) {
+			return server.Response(http.StatusBadRequest, server.RedfishError{
+				Error: server.RedfishErrorError{
+					MessageExtendedInfo: []server.MessageV120Message{
+						{
+							MessageId: "Base.1.2.PropertyValueNotInList",
+							Message:   "The value " + string(computerSystemV1220ComputerSystem.Boot.BootSourceOverrideTarget) + " for the property BootSourceOverrideTarget is not in the list of acceptable values.",
+						},
+					},
+				},
+			}), nil
+		}
 		return server.Response(http.StatusInternalServerError, server.RedfishError{
 			Error: server.RedfishErrorError{
 				MessageExtendedInfo: []server.MessageV120Message{

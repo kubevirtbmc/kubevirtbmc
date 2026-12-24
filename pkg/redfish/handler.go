@@ -20,6 +20,10 @@ import (
 // that is valid in the Redfish enum but not one this service implements.
 var errUnsupportedResetType = errors.New("unsupported reset type")
 
+// errUnsupportedBootTarget is returned by PatchComputerSystem for a
+// BootSourceOverrideTarget this service cannot boot from.
+var errUnsupportedBootTarget = errors.New("unsupported boot source override target")
+
 type handler struct {
 	rm resourcemanager.ResourceManager
 
@@ -336,13 +340,8 @@ func (h *handler) PatchComputerSystem(ctx context.Context, computerSystemPatch *
 		hasBootOverride = false
 	}
 
-	if !hasBootOverride {
-		if hasFirmwareMode {
-			return h.rm.SetFirmwareMode(ctx, firmwareMode)
-		}
-		return nil
-	}
-
+	// Reject an unsupported target before changing anything, so the rest of
+	// the request is not partially applied.
 	var bootDevice resourcemanager.BootDevice
 	switch boot.BootSourceOverrideTarget {
 	case server.COMPUTERSYSTEMBOOTSOURCE_PXE:
@@ -351,11 +350,29 @@ func (h *handler) PatchComputerSystem(ctx context.Context, computerSystemPatch *
 		bootDevice = resourcemanager.BootDeviceHdd
 	case server.COMPUTERSYSTEMBOOTSOURCE_CD:
 		bootDevice = resourcemanager.BootDeviceCd
+	case "":
 	default:
+		return fmt.Errorf("%w: %s", errUnsupportedBootTarget, boot.BootSourceOverrideTarget)
+	}
+
+	modeOnly := boot.BootSourceOverrideTarget == "" && boot.BootSourceOverrideEnabled == ""
+	if !hasBootOverride || modeOnly {
 		if hasFirmwareMode {
 			return h.rm.SetFirmwareMode(ctx, firmwareMode)
 		}
 		return nil
+	}
+
+	if bootDevice == "" {
+		// Target omitted with an explicit duration: keep the current target.
+		flags, err := h.rm.GetBootFlags(ctx)
+		if err != nil {
+			return err
+		}
+		if flags == nil || flags.BootDevice == "" {
+			return errors.New("current boot source override target is unavailable")
+		}
+		bootDevice = flags.BootDevice
 	}
 
 	opts := &resourcemanager.BootOptions{Mode: bootMode}

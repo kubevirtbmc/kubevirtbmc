@@ -276,7 +276,7 @@ func TestPatchComputerSystem(t *testing.T) {
 				BootSourceOverrideTarget:  "INVALID_TARGET",
 			},
 			mockSetup:   func() {},
-			expectError: false,
+			expectError: true,
 		},
 		{
 			name: "invalid boot source override target (continuous)",
@@ -285,7 +285,7 @@ func TestPatchComputerSystem(t *testing.T) {
 				BootSourceOverrideTarget:  "INVALID_TARGET",
 			},
 			mockSetup:   func() {},
-			expectError: false,
+			expectError: true,
 		},
 		{
 			name: "failed to set PXE boot device",

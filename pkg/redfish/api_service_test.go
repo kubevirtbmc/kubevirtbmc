@@ -192,3 +192,35 @@ func TestSimpleStorageGetRejectsUnknownID(t *testing.T) {
 	assert.Equal(t, "A general error has occurred. See ExtendedInfo for more information.", body.Error.Message)
 	assert.Contains(t, body.Error.MessageExtendedInfo[0].Message, "999")
 }
+
+// TestComputerSystemPatchUnsupportedBootTarget checks that an unsupported
+// target is a client error (400) and never reaches a ResourceManager setter.
+func TestComputerSystemPatchUnsupportedBootTarget(t *testing.T) {
+	for _, target := range []server.ComputerSystemBootSource{
+		server.COMPUTERSYSTEMBOOTSOURCE_NONE,
+		"INVALID_TARGET",
+	} {
+		t.Run(string(target), func(t *testing.T) {
+			ctrl := gomock.NewController(t)
+			mockRM := resourcemanager.NewMockResourceManager(ctrl) // no calls expected
+			svc := NewAPIService(testUsername, testPassword, mockRM)
+
+			resp, err := svc.RedfishV1SystemsComputerSystemIdPatch(
+				context.Background(), "1", server.ComputerSystemV1220ComputerSystem{
+					Boot: server.ComputerSystemV1220Boot{
+						BootSourceOverrideTarget:  target,
+						BootSourceOverrideEnabled: server.COMPUTERSYSTEMV1220BOOTSOURCEOVERRIDEENABLED_ONCE,
+						BootSourceOverrideMode:    server.COMPUTERSYSTEMV1220BOOTSOURCEOVERRIDEMODE_UEFI,
+					},
+				})
+			require.NoError(t, err)
+			assert.Equal(t, http.StatusBadRequest, resp.Code)
+
+			body, ok := resp.Body.(server.RedfishError)
+			require.True(t, ok, "body should be a RedfishError, got %T", resp.Body)
+			require.Len(t, body.Error.MessageExtendedInfo, 1)
+			assert.Equal(t, "Base.1.2.PropertyValueNotInList", body.Error.MessageExtendedInfo[0].MessageId)
+			assert.Contains(t, body.Error.MessageExtendedInfo[0].Message, string(target))
+		})
+	}
+}
