@@ -3,10 +3,13 @@ package resourcemanager
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	k8stesting "k8s.io/client-go/testing"
@@ -25,12 +28,23 @@ func TestVirtualMachineResourceManager_PauseResume(t *testing.T) {
 		getErr        bool
 		wantErr       string
 		wantRetryable bool
+		probe         *kubevirtv1.Probe
+		deleting      bool
+		vmStatus      kubevirtv1.VirtualMachinePrintableStatus
 	}{
-		{name: "pause succeeds", phase: kubevirtv1.Running},
-		{name: "resume succeeds", resume: true, phase: kubevirtv1.Running, paused: true},
+		{name: "pause succeeds", phase: kubevirtv1.Running, paused: true},
+		{name: "resume succeeds", resume: true, phase: kubevirtv1.Running},
+		{name: "pause not confirmed", phase: kubevirtv1.Running, wantErr: "pause not confirmed", wantRetryable: true},
+		{name: "resume not confirmed", resume: true, phase: kubevirtv1.Running, paused: true, wantErr: "resume not confirmed", wantRetryable: true},
+		{name: "VM finishes before pause is confirmed", phase: kubevirtv1.Succeeded, wantErr: "VM is not running"},
 		{name: "pause when already paused", phase: kubevirtv1.Running, paused: true, opErr: "already paused"},
 		{name: "resume when not paused", resume: true, phase: kubevirtv1.Running, opErr: "not paused"},
-		{name: "pause rejected while running", phase: kubevirtv1.Running, opErr: "has a liveness probe", wantErr: "has a liveness probe"},
+		{name: "pause rejected while running", phase: kubevirtv1.Running, opErr: "denied", wantErr: "denied"},
+		{name: "pause with an unsupported liveness probe", phase: kubevirtv1.Running, probe: &kubevirtv1.Probe{}, opErr: "forbidden", wantErr: ErrPauseUnsupported.Error()},
+		{name: "pause denied with a guest agent probe", phase: kubevirtv1.Running, probe: &kubevirtv1.Probe{Handler: kubevirtv1.Handler{GuestAgentPing: &kubevirtv1.GuestAgentPing{}}}, opErr: "forbidden", wantErr: "forbidden"},
+		{name: "resume ignores the liveness probe", resume: true, phase: kubevirtv1.Running, probe: &kubevirtv1.Probe{}, opErr: "not paused"},
+		{name: "pause while being deleted", phase: kubevirtv1.Running, paused: true, deleting: true, opErr: "denied", wantErr: "denied", wantRetryable: true},
+		{name: "pause while provisioning without a VMI", vmStatus: kubevirtv1.VirtualMachineStatusStarting, opErr: "not found", wantErr: "not found", wantRetryable: true},
 		{name: "resume rejected while paused", resume: true, phase: kubevirtv1.Running, paused: true, opErr: "denied", wantErr: "denied"},
 		{name: "pause while starting", phase: kubevirtv1.Scheduling, opErr: "not running", wantErr: "not running", wantRetryable: true},
 		{name: "resume while starting", resume: true, phase: kubevirtv1.Scheduling, opErr: "not running", wantErr: "not running", wantRetryable: true},
@@ -42,18 +56,27 @@ func TestVirtualMachineResourceManager_PauseResume(t *testing.T) {
 
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
-			client := kubevirtfake.NewSimpleClientset()
+			vm := &kubevirtv1.VirtualMachine{
+				ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "test-vm"},
+				Spec:       kubevirtv1.VirtualMachineSpec{RunStrategy: ptr.To(kubevirtv1.RunStrategyManual)},
+				Status:     kubevirtv1.VirtualMachineStatus{PrintableStatus: tc.vmStatus},
+			}
+			client := kubevirtfake.NewSimpleClientset(vm)
 			if tc.phase != "" {
 				vmi := &kubevirtv1.VirtualMachineInstance{
 					ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "test-vm"},
+					Spec:       kubevirtv1.VirtualMachineInstanceSpec{LivenessProbe: tc.probe},
 					Status:     kubevirtv1.VirtualMachineInstanceStatus{Phase: tc.phase},
+				}
+				if tc.deleting {
+					vmi.DeletionTimestamp = ptr.To(metav1.Now())
 				}
 				if tc.paused {
 					vmi.Status.Conditions = []kubevirtv1.VirtualMachineInstanceCondition{{
 						Type: kubevirtv1.VirtualMachineInstancePaused, Status: corev1.ConditionTrue,
 					}}
 				}
-				client = kubevirtfake.NewSimpleClientset(vmi)
+				client = kubevirtfake.NewSimpleClientset(vm, vmi)
 			}
 			m := &VirtualMachineResourceManager{namespace: "default", name: "test-vm", virtClient: client}
 			subresource, op := "pause", m.Pause
@@ -69,7 +92,9 @@ func TestVirtualMachineResourceManager_PauseResume(t *testing.T) {
 				injectGetError(t, client, "virtualmachineinstances")
 			}
 
-			err := op(context.Background())
+			ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+			defer cancel()
+			err := op(ctx)
 
 			require.Equal(t, subresource, client.Actions()[0].GetSubresource())
 			if tc.wantErr == "" {
@@ -78,6 +103,7 @@ func TestVirtualMachineResourceManager_PauseResume(t *testing.T) {
 			}
 			require.ErrorContains(t, err, tc.wantErr)
 			require.Equal(t, tc.wantErr == ErrNotRunning.Error(), errors.Is(err, ErrNotRunning))
+			require.Equal(t, tc.wantErr == ErrPauseUnsupported.Error(), errors.Is(err, ErrPauseUnsupported))
 			var retryable *ErrRetryable
 			require.Equal(t, tc.wantRetryable, errors.As(err, &retryable))
 		})
@@ -86,19 +112,24 @@ func TestVirtualMachineResourceManager_PauseResume(t *testing.T) {
 
 func TestVirtualMachineResourceManager_PowerOnPaused(t *testing.T) {
 	testCases := []struct {
-		name       string
-		stopping   bool
-		wantResume bool
+		name        string
+		runStrategy kubevirtv1.VirtualMachineRunStrategy
+		stopping    bool
+		wantResume  bool
 	}{
-		{name: "paused VM is resumed", wantResume: true},
-		{name: "paused VM being stopped is not resumed", stopping: true},
+		{name: "paused VM is resumed", runStrategy: kubevirtv1.RunStrategyManual, wantResume: true},
+		{name: "paused Always VM is resumed", runStrategy: kubevirtv1.RunStrategyAlways, wantResume: true},
+		{name: "paused Once VM is resumed", runStrategy: kubevirtv1.RunStrategyOnce, wantResume: true},
+		{name: "queued stop is not resumed", runStrategy: kubevirtv1.RunStrategyManual, stopping: true},
+		// Stop turns both Always and Once into Halted.
+		{name: "stopped Always or Once VM is not resumed", runStrategy: kubevirtv1.RunStrategyHalted},
 	}
 
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
 			vm := &kubevirtv1.VirtualMachine{
 				ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "test-vm"},
-				Spec:       kubevirtv1.VirtualMachineSpec{RunStrategy: ptr.To(kubevirtv1.RunStrategyManual)},
+				Spec:       kubevirtv1.VirtualMachineSpec{RunStrategy: ptr.To(tc.runStrategy)},
 			}
 			if tc.stopping {
 				vm.Status.StateChangeRequests = []kubevirtv1.VirtualMachineStateChangeRequest{{Action: kubevirtv1.StopRequest}}
@@ -116,6 +147,10 @@ func TestVirtualMachineResourceManager_PowerOnPaused(t *testing.T) {
 			client.PrependReactor("put", "virtualmachines", func(k8stesting.Action) (bool, runtime.Object, error) {
 				return true, nil, errors.New("VM is already running")
 			})
+			client.PrependReactor("put", "virtualmachineinstances", func(k8stesting.Action) (bool, runtime.Object, error) {
+				vmi.Status.Conditions = nil
+				return true, nil, client.Tracker().Update(kubevirtv1.SchemeGroupVersion.WithResource("virtualmachineinstances"), vmi, "default")
+			})
 			m := &VirtualMachineResourceManager{namespace: "default", name: "test-vm", virtClient: client}
 
 			err := m.PowerOn(context.Background())
@@ -125,7 +160,54 @@ func TestVirtualMachineResourceManager_PowerOnPaused(t *testing.T) {
 				resumed = resumed || action.GetSubresource() == "unpause"
 			}
 			require.Equal(t, tc.wantResume, resumed)
-			require.Equal(t, tc.wantResume, err == nil)
+			if tc.wantResume {
+				require.NoError(t, err)
+				return
+			}
+			var retryable *ErrRetryable
+			require.ErrorAs(t, err, &retryable)
+		})
+	}
+}
+
+// KubeVirt answers pause and unpause before it updates the Paused condition,
+// and validates the next request against that condition.
+func TestVirtualMachineResourceManager_PauseResumeBackToBack(t *testing.T) {
+	for _, startPaused := range []bool{false, true} {
+		t.Run(fmt.Sprintf("startPaused=%t", startPaused), func(t *testing.T) {
+			guestPaused, reported, staleReads := startPaused, startPaused, 0
+			client := kubevirtfake.NewSimpleClientset()
+			client.PrependReactor("get", "virtualmachineinstances", func(k8stesting.Action) (bool, runtime.Object, error) {
+				if staleReads > 0 {
+					staleReads--
+				} else {
+					reported = guestPaused
+				}
+				vmi := &kubevirtv1.VirtualMachineInstance{Status: kubevirtv1.VirtualMachineInstanceStatus{Phase: kubevirtv1.Running}}
+				if reported {
+					vmi.Status.Conditions = []kubevirtv1.VirtualMachineInstanceCondition{{
+						Type: kubevirtv1.VirtualMachineInstancePaused, Status: corev1.ConditionTrue,
+					}}
+				}
+				return true, vmi, nil
+			})
+			client.PrependReactor("put", "virtualmachineinstances", func(action k8stesting.Action) (bool, runtime.Object, error) {
+				pause := action.GetSubresource() == "pause"
+				if reported == pause {
+					return true, nil, apierrors.NewConflict(kubevirtv1.Resource("virtualmachineinstances"), "test-vm", errors.New("already in that state"))
+				}
+				guestPaused, staleReads = pause, 2
+				return true, nil, nil
+			})
+			m := &VirtualMachineResourceManager{namespace: "default", name: "test-vm", virtClient: client}
+			first, second := m.Pause, m.Resume
+			if startPaused {
+				first, second = second, first
+			}
+
+			require.NoError(t, first(context.Background()))
+			require.NoError(t, second(context.Background()))
+			require.Equal(t, startPaused, guestPaused)
 		})
 	}
 }

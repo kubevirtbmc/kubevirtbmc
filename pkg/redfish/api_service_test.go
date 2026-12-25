@@ -72,16 +72,49 @@ func TestComputerSystemResetPostPauseResume(t *testing.T) {
 	}
 }
 
-func TestComputerSystemResetPostPauseNotRunning(t *testing.T) {
+func TestComputerSystemResetPostPauseRejected(t *testing.T) {
+	testCases := []struct {
+		name          string
+		err           error
+		wantCode      int
+		wantMessageId string
+	}{
+		{"not running", resourcemanager.ErrNotRunning, http.StatusConflict, "Base.1.2.GeneralError"},
+		{"unsupported liveness probe", resourcemanager.ErrPauseUnsupported, http.StatusBadRequest, "Base.1.10.ActionParameterValueNotInList"},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctrl := gomock.NewController(t)
+			mockRM := resourcemanager.NewMockResourceManager(ctrl)
+			mockRM.EXPECT().Pause(gomock.Any()).Return(fmt.Errorf("pause failed: %w", tc.err))
+			svc := NewAPIService(testUsername, testPassword, mockRM)
+
+			resp, err := svc.RedfishV1SystemsComputerSystemIdActionsComputerSystemResetPost(
+				context.Background(), "1", server.ComputerSystemV1220ResetRequestBody{ResetType: server.RESOURCERESETTYPE_PAUSE})
+			require.NoError(t, err)
+			assert.Equal(t, tc.wantCode, resp.Code)
+			body, ok := resp.Body.(server.RedfishError)
+			require.True(t, ok)
+			require.Len(t, body.Error.MessageExtendedInfo, 1)
+			assert.Equal(t, tc.wantMessageId, body.Error.MessageExtendedInfo[0].MessageId)
+		})
+	}
+}
+
+func TestComputerSystemGetAdvertisesPauseResume(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	mockRM := resourcemanager.NewMockResourceManager(ctrl)
-	mockRM.EXPECT().Pause(gomock.Any()).Return(fmt.Errorf("pause failed: %w", resourcemanager.ErrNotRunning))
+	mockRM.EXPECT().GetComputerSystem(gomock.Any()).Return(
+		resourcemanager.NewComputerSystem("1", "default/test-vm", "", "", server.RESOURCEPOWERSTATE_ON), nil)
+	mockRM.EXPECT().GetBootFlags(gomock.Any()).Return(&resourcemanager.BootFlagsState{}, nil).AnyTimes()
 	svc := NewAPIService(testUsername, testPassword, mockRM)
 
-	resp, err := svc.RedfishV1SystemsComputerSystemIdActionsComputerSystemResetPost(
-		context.Background(), "1", server.ComputerSystemV1220ResetRequestBody{ResetType: server.RESOURCERESETTYPE_PAUSE})
+	resp, err := svc.RedfishV1SystemsComputerSystemIdGet(context.Background(), "1")
 	require.NoError(t, err)
-	assert.Equal(t, http.StatusConflict, resp.Code)
+	body, err := json.Marshal(resp.Body)
+	require.NoError(t, err)
+	assert.Contains(t, string(body), `"ForceRestart","Pause","Resume"]`)
 }
 
 // TestComputerSystemResetPostSupportedResetTypeError checks that a real
