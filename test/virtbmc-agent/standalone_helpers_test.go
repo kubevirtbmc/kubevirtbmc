@@ -113,8 +113,11 @@ func standaloneRole(namespace string) *rbacv1.Role {
 			},
 			{
 				APIGroups: []string{"subresources.kubevirt.io"},
-				Resources: []string{"virtualmachines/start", "virtualmachines/stop", "virtualmachines/restart"},
-				Verbs:     []string{"update"},
+				Resources: []string{
+					"virtualmachines/start", "virtualmachines/stop", "virtualmachines/restart",
+					"virtualmachineinstances/pause", "virtualmachineinstances/unpause",
+				},
+				Verbs: []string{"update"},
 			},
 			{
 				APIGroups: []string{"kubevirt.io"},

@@ -1,10 +1,18 @@
 package resourcemanager
 
 import (
+	"errors"
 	"fmt"
 
 	"github.com/bougou/go-ipmi/pkg/types"
 )
+
+// ErrNotRunning marks an operation that needs a running VM.
+var ErrNotRunning = errors.New("VM is not running")
+
+// ErrPauseUnsupported marks a VM whose configuration makes KubeVirt refuse
+// every pause.
+var ErrPauseUnsupported = errors.New("KubeVirt cannot pause a VM with a liveness probe other than guestAgentPing")
 
 // ErrRetryable marks a KubeVirt operation that failed only due to a
 // transitional VM state (e.g. VMI still cleaning up) and may succeed on

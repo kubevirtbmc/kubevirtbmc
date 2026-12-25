@@ -3,7 +3,9 @@ package redfish
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -26,8 +28,6 @@ func TestComputerSystemResetPostUnsupportedResetType(t *testing.T) {
 		server.RESOURCERESETTYPE_PUSH_POWER_BUTTON,
 		server.RESOURCERESETTYPE_NMI,
 		server.RESOURCERESETTYPE_SUSPEND,
-		server.RESOURCERESETTYPE_PAUSE,
-		server.RESOURCERESETTYPE_RESUME,
 	}
 
 	for _, resetType := range unsupported {
@@ -46,6 +46,80 @@ func TestComputerSystemResetPostUnsupportedResetType(t *testing.T) {
 			require.Len(t, body.Error.MessageExtendedInfo, 1)
 			assert.Equal(t, "Base.1.10.ActionParameterValueNotInList", body.Error.MessageExtendedInfo[0].MessageId)
 			assert.Contains(t, body.Error.MessageExtendedInfo[0].Message, string(resetType))
+		})
+	}
+}
+
+func TestComputerSystemResetPostPauseResume(t *testing.T) {
+	for _, resetType := range []server.ResourceResetType{
+		server.RESOURCERESETTYPE_PAUSE,
+		server.RESOURCERESETTYPE_RESUME,
+	} {
+		t.Run(string(resetType), func(t *testing.T) {
+			ctrl := gomock.NewController(t)
+			mockRM := resourcemanager.NewMockResourceManager(ctrl)
+			if resetType == server.RESOURCERESETTYPE_PAUSE {
+				mockRM.EXPECT().Pause(gomock.Any()).Return(nil)
+			} else {
+				mockRM.EXPECT().Resume(gomock.Any()).Return(nil)
+			}
+			svc := NewAPIService(testUsername, testPassword, mockRM)
+
+			resp, err := svc.RedfishV1SystemsComputerSystemIdActionsComputerSystemResetPost(
+				context.Background(), "1", server.ComputerSystemV1220ResetRequestBody{ResetType: resetType})
+			require.NoError(t, err)
+			assert.Equal(t, http.StatusNoContent, resp.Code)
+		})
+	}
+}
+
+func TestComputerSystemResetPostPauseRejected(t *testing.T) {
+	testCases := []struct {
+		name          string
+		err           error
+		wantCode      int
+		wantMessageId string
+	}{
+		{"not running", resourcemanager.ErrNotRunning, http.StatusConflict, "Base.1.2.GeneralError"},
+		{"unsupported liveness probe", resourcemanager.ErrPauseUnsupported, http.StatusBadRequest, "Base.1.10.ActionParameterValueNotInList"},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctrl := gomock.NewController(t)
+			mockRM := resourcemanager.NewMockResourceManager(ctrl)
+			mockRM.EXPECT().Pause(gomock.Any()).Return(fmt.Errorf("pause failed: %w", tc.err))
+			svc := NewAPIService(testUsername, testPassword, mockRM)
+
+			resp, err := svc.RedfishV1SystemsComputerSystemIdActionsComputerSystemResetPost(
+				context.Background(), "1", server.ComputerSystemV1220ResetRequestBody{ResetType: server.RESOURCERESETTYPE_PAUSE})
+			require.NoError(t, err)
+			assert.Equal(t, tc.wantCode, resp.Code)
+			body, ok := resp.Body.(server.RedfishError)
+			require.True(t, ok)
+			require.Len(t, body.Error.MessageExtendedInfo, 1)
+			assert.Equal(t, tc.wantMessageId, body.Error.MessageExtendedInfo[0].MessageId)
+		})
+	}
+}
+
+func TestComputerSystemGetAdvertisesPauseResume(t *testing.T) {
+	for _, pauseUnsupported := range []bool{false, true} {
+		t.Run(fmt.Sprintf("pauseUnsupported=%t", pauseUnsupported), func(t *testing.T) {
+			ctrl := gomock.NewController(t)
+			mockRM := resourcemanager.NewMockResourceManager(ctrl)
+			system := resourcemanager.NewComputerSystem("1", "default/test-vm", "", "", server.RESOURCEPOWERSTATE_ON)
+			system.SetPauseUnsupported(pauseUnsupported)
+			mockRM.EXPECT().GetComputerSystem(gomock.Any()).Return(system, nil)
+			mockRM.EXPECT().GetBootFlags(gomock.Any()).Return(&resourcemanager.BootFlagsState{}, nil)
+			svc := NewAPIService(testUsername, testPassword, mockRM)
+
+			resp, err := svc.RedfishV1SystemsComputerSystemIdGet(context.Background(), "1")
+			require.NoError(t, err)
+			body, err := json.Marshal(resp.Body)
+			require.NoError(t, err)
+			assert.Contains(t, string(body), `"Resume"`)
+			assert.Equal(t, !pauseUnsupported, strings.Contains(string(body), `"Pause"`))
 		})
 	}
 }

@@ -257,7 +257,7 @@ func (s *APIService) RedfishV1SystemsGet(ctx context.Context) (server.ImplRespon
 
 // RedfishV1SystemsComputerSystemIdGet -
 func (s *APIService) RedfishV1SystemsComputerSystemIdGet(ctx context.Context, computerSystemId string) (server.ImplResponse, error) {
-	computerSystem, err := s.handler.GetComputerSystem(ctx)
+	computerSystem, pauseSupported, err := s.handler.GetComputerSystem(ctx)
 	if err != nil {
 		return server.Response(http.StatusInternalServerError, nil), err
 	}
@@ -280,13 +280,18 @@ func (s *APIService) RedfishV1SystemsComputerSystemIdGet(ctx context.Context, co
 	}
 	if actions, ok := body["Actions"].(map[string]any); ok {
 		if reset, ok := actions["#ComputerSystem.Reset"].(map[string]any); ok {
-			reset["ResetType@Redfish.AllowableValues"] = []server.ResourceResetType{
+			allowed := []server.ResourceResetType{
 				server.RESOURCERESETTYPE_ON,
 				server.RESOURCERESETTYPE_FORCE_OFF,
 				server.RESOURCERESETTYPE_GRACEFUL_SHUTDOWN,
 				server.RESOURCERESETTYPE_GRACEFUL_RESTART,
 				server.RESOURCERESETTYPE_FORCE_RESTART,
+				server.RESOURCERESETTYPE_RESUME,
 			}
+			if pauseSupported {
+				allowed = append(allowed, server.RESOURCERESETTYPE_PAUSE)
+			}
+			reset["ResetType@Redfish.AllowableValues"] = allowed
 		}
 	}
 
@@ -353,6 +358,21 @@ func (s *APIService) RedfishV1SystemsComputerSystemIdActionsComputerSystemResetP
 					},
 				},
 			}), nil
+		}
+		if errors.Is(err, resourcemanager.ErrPauseUnsupported) {
+			return server.Response(http.StatusBadRequest, server.RedfishError{
+				Error: server.RedfishErrorError{
+					MessageExtendedInfo: []server.MessageV120Message{
+						{
+							MessageId: "Base.1.10.ActionParameterValueNotInList",
+							Message:   "The value 'Pause' for the parameter ResetType in the action ComputerSystem.Reset is not acceptable for this system: " + resourcemanager.ErrPauseUnsupported.Error() + ".",
+						},
+					},
+				},
+			}), nil
+		}
+		if errors.Is(err, resourcemanager.ErrNotRunning) {
+			return redfishErrorResponse(http.StatusConflict, err)
 		}
 		var retryable *resourcemanager.ErrRetryable
 		if errors.As(err, &retryable) {

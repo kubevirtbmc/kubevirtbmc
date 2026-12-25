@@ -25,6 +25,8 @@ rules:
   - virtualmachines/start
   - virtualmachines/stop
   - virtualmachines/restart
+  - virtualmachineinstances/pause
+  - virtualmachineinstances/unpause
   verbs:
   - update
 - apiGroups:
