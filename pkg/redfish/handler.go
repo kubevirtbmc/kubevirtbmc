@@ -227,18 +227,18 @@ func (h *handler) GetComputerSystemCollection() *server.ComputerSystemCollection
 	}
 }
 
-func (h *handler) GetComputerSystem(ctx context.Context) (*server.ComputerSystemV1220ComputerSystem, error) {
+func (h *handler) GetComputerSystem(ctx context.Context) (cs *server.ComputerSystemV1220ComputerSystem, pauseSupported bool, err error) {
 	computerSystem, err := h.rm.GetComputerSystem(ctx)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 
 	adapter, ok := computerSystem.(*resourcemanager.ComputerSystemAdapter)
 	if !ok {
-		return nil, fmt.Errorf("computerSystem is not a *resourcemanager.ComputerSystemAdapter (got %T)", computerSystem)
+		return nil, false, fmt.Errorf("computerSystem is not a *resourcemanager.ComputerSystemAdapter (got %T)", computerSystem)
 	}
 
-	cs := adapter.ComputerSystem()
+	cs = adapter.ComputerSystem()
 
 	// GetBootFlags (VM spec + status.bootOverride) is authoritative; the
 	// in-memory ComputerSystem model is lost on pod restart.
@@ -269,7 +269,7 @@ func (h *handler) GetComputerSystem(ctx context.Context) (*server.ComputerSystem
 		cs.Boot.BootSourceOverrideEnabled = enabled
 	}
 
-	return cs, nil
+	return cs, !adapter.PauseUnsupported(), nil
 }
 
 func (h *handler) GetOperatingSystem(ctx context.Context) (*server.OperatingSystemV101OperatingSystem, error) {

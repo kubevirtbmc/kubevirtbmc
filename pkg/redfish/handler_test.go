@@ -534,7 +534,7 @@ func TestGetComputerSystemBootOverrideFallback(t *testing.T) {
 			}
 
 			handler := NewHandler(testUsername, testPassword, mockRM)
-			cs, err := handler.GetComputerSystem(context.Background())
+			cs, _, err := handler.GetComputerSystem(context.Background())
 			assert.NoError(t, err)
 			assert.Equal(t, tc.wantEnabled, cs.Boot.BootSourceOverrideEnabled)
 		})

@@ -45,6 +45,9 @@ const (
 	// pauseTimeout bounds the wait for KubeVirt to report a pause or resume.
 	pauseTimeout      = 5 * time.Second
 	pausePollInterval = 100 * time.Millisecond
+	// unconfirmedPauseTTL is how long an unconfirmed request outweighs the
+	// condition, so one KubeVirt never reports cannot block the opposite.
+	unconfirmedPauseTTL = time.Minute
 )
 
 var (
@@ -66,6 +69,13 @@ type bootOverrideCoordinator struct {
 
 func newBootOverrideCoordinator() bootOverrideCoordinator {
 	return bootOverrideCoordinator{changed: make(chan struct{}, 1)}
+}
+
+// pauseRequest is a pause or resume KubeVirt accepted but has not reported.
+type pauseRequest struct {
+	want    bool
+	vmiUID  types.UID
+	expires time.Time
 }
 
 type VirtualMachineResourceManager struct {
@@ -96,6 +106,10 @@ type VirtualMachineResourceManager struct {
 	// backends. Recreate deployments guarantee this coordinator is the only
 	// active writer in managed mode.
 	bootOverrides bootOverrideCoordinator
+
+	// pauseMu serializes Pause and Resume and guards unconfirmedPause.
+	pauseMu          sync.Mutex
+	unconfirmedPause *pauseRequest
 }
 
 func NewVirtualMachineResourceManager(
@@ -196,6 +210,12 @@ func (m *VirtualMachineResourceManager) GetComputerSystem(ctx context.Context) (
 	}
 	computerSystem := m.computerSystem.Clone()
 	computerSystem.SetPowerState(powerState)
+
+	if vmi != nil && !vmi.IsFinal() {
+		computerSystem.SetPauseUnsupported(pauseBlockedByProbe(&vmi.Spec))
+	} else if vm.Spec.Template != nil {
+		computerSystem.SetPauseUnsupported(pauseBlockedByProbe(&vm.Spec.Template.Spec))
+	}
 
 	var domain *kubevirtv1.DomainSpec
 	switch {
@@ -741,7 +761,8 @@ func (m *VirtualMachineResourceManager) PowerOn(ctx context.Context) error {
 		rsErr == nil && rs != kubevirtv1.RunStrategyHalted {
 		vmi, vmiErr := m.virtClient.KubevirtV1().VirtualMachineInstances(m.namespace).
 			Get(ctx, m.name, metav1.GetOptions{})
-		if vmiErr == nil && vmi.DeletionTimestamp == nil && !vmi.IsFinal() && isVMIPaused(vmi) {
+		if vmiErr == nil && vmi.DeletionTimestamp == nil && !vmi.IsFinal() &&
+			(isVMIPaused(vmi) || m.hasUnconfirmedPause(vmi)) {
 			return m.Resume(ctx)
 		}
 	}
@@ -889,28 +910,78 @@ func (m *VirtualMachineResourceManager) restartOrVerify(ctx context.Context, opt
 }
 
 func (m *VirtualMachineResourceManager) Pause(ctx context.Context) error {
-	err := m.virtClient.KubevirtV1().VirtualMachineInstances(m.namespace).
-		Pause(ctx, m.name, &kubevirtv1.PauseOptions{})
-	if err != nil {
-		return m.verifyPaused(ctx, "pause", true, err)
-	}
-	return m.waitForPaused(ctx, "pause", true)
+	return m.setPaused(ctx, "pause", true, func() error {
+		return m.virtClient.KubevirtV1().VirtualMachineInstances(m.namespace).
+			Pause(ctx, m.name, &kubevirtv1.PauseOptions{})
+	})
 }
 
 func (m *VirtualMachineResourceManager) Resume(ctx context.Context) error {
-	err := m.virtClient.KubevirtV1().VirtualMachineInstances(m.namespace).
-		Unpause(ctx, m.name, &kubevirtv1.UnpauseOptions{})
-	if err != nil {
-		return m.verifyPaused(ctx, "resume", false, err)
-	}
-	return m.waitForPaused(ctx, "resume", false)
+	return m.setPaused(ctx, "resume", false, func() error {
+		return m.virtClient.KubevirtV1().VirtualMachineInstances(m.namespace).
+			Unpause(ctx, m.name, &kubevirtv1.UnpauseOptions{})
+	})
 }
 
-// waitForPaused waits for the VMI Paused condition to match an accepted pause
-// or resume. KubeVirt updates it after responding and checks the next request
-// against it, so returning earlier would get an immediate opposite request
-// rejected on the stale condition, which verifyPaused takes for success.
-func (m *VirtualMachineResourceManager) waitForPaused(ctx context.Context, op string, want bool) error {
+// setPaused runs a pause or resume and waits for the VMI Paused condition to
+// follow. KubeVirt updates it after responding and checks the next request
+// against it, so an opposite request sent too early is rejected on the stale
+// condition, which verifyPaused would take for success.
+func (m *VirtualMachineResourceManager) setPaused(ctx context.Context, op string, want bool, request func() error) error {
+	m.pauseMu.Lock()
+	defer m.pauseMu.Unlock()
+
+	if err := m.settlePause(ctx, want); err != nil {
+		return &ErrRetryable{Err: fmt.Errorf("%s: previous request not confirmed: %w", op, err)}
+	}
+	if err := request(); err != nil {
+		return m.verifyPaused(ctx, op, want, err)
+	}
+	vmiUID, err := m.waitForPaused(ctx, want, "")
+	switch {
+	case err == nil:
+		m.unconfirmedPause = nil
+		return nil
+	case errors.Is(err, ErrNotRunning):
+		return fmt.Errorf("%s failed: %w", op, err)
+	default:
+		m.unconfirmedPause = &pauseRequest{want: want, vmiUID: vmiUID, expires: time.Now().Add(unconfirmedPauseTTL)}
+		return &ErrRetryable{Err: fmt.Errorf("%s not confirmed: %w", op, err)}
+	}
+}
+
+// settlePause waits for an earlier unconfirmed request in the opposite
+// direction, whose stale condition would otherwise be mistaken for want.
+func (m *VirtualMachineResourceManager) settlePause(ctx context.Context, want bool) error {
+	last := m.unconfirmedPause
+	if last == nil || last.want == want {
+		return nil
+	}
+	if time.Now().Before(last.expires) {
+		_, err := m.waitForPaused(ctx, last.want, last.vmiUID)
+		if err != nil && !errors.Is(err, ErrNotRunning) {
+			return err
+		}
+	}
+	m.unconfirmedPause = nil
+	return nil
+}
+
+// hasUnconfirmedPause reports whether vmi may be paused although its condition
+// does not say so yet.
+func (m *VirtualMachineResourceManager) hasUnconfirmedPause(vmi *kubevirtv1.VirtualMachineInstance) bool {
+	m.pauseMu.Lock()
+	defer m.pauseMu.Unlock()
+	last := m.unconfirmedPause
+	return last != nil && last.want && time.Now().Before(last.expires) &&
+		(last.vmiUID == "" || last.vmiUID == vmi.UID)
+}
+
+// waitForPaused polls until the VMI Paused condition equals want and returns
+// the UID of the VMI it last saw. It returns ErrNotRunning once the VMI is
+// gone, or replaced when vmiUID is set.
+func (m *VirtualMachineResourceManager) waitForPaused(ctx context.Context, want bool, vmiUID types.UID) (types.UID, error) {
+	seen := vmiUID
 	var getErr error
 	err := wait.PollUntilContextTimeout(ctx, pausePollInterval, pauseTimeout, true, func(ctx context.Context) (bool, error) {
 		var vmi *kubevirtv1.VirtualMachineInstance
@@ -922,18 +993,16 @@ func (m *VirtualMachineResourceManager) waitForPaused(ctx context.Context, op st
 		if getErr != nil {
 			return false, nil
 		}
-		if vmi.IsFinal() {
+		if vmi.IsFinal() || (vmiUID != "" && vmi.UID != vmiUID) {
 			return false, ErrNotRunning
 		}
+		seen = vmi.UID
 		return isVMIPaused(vmi) == want, nil
 	})
-	if err == nil {
-		return nil
+	if err != nil && !errors.Is(err, ErrNotRunning) {
+		err = errors.Join(err, getErr)
 	}
-	if errors.Is(err, ErrNotRunning) {
-		return fmt.Errorf("%s failed: %w", op, err)
-	}
-	return &ErrRetryable{Err: fmt.Errorf("%s not confirmed: %w", op, errors.Join(err, getErr))}
+	return seen, err
 }
 
 // verifyPaused classifies a failed pause or resume. KubeVirt rejects both when
@@ -945,15 +1014,16 @@ func (m *VirtualMachineResourceManager) verifyPaused(ctx context.Context, op str
 		return fmt.Errorf("%s failed: %w; verify state also failed: %v", op, opErr, err)
 	}
 	if err != nil || vmi.IsFinal() {
-		return m.classifyNotRunning(ctx, op, opErr)
+		return m.classifyNotRunning(ctx, op, want, opErr)
+	}
+	if want && pauseBlockedByProbe(&vmi.Spec) {
+		return fmt.Errorf("%s failed: %w: %w", op, ErrPauseUnsupported, opErr)
 	}
 	if vmi.DeletionTimestamp != nil || vmi.Status.Phase != kubevirtv1.Running {
 		return &ErrRetryable{Err: opErr}
 	}
-	if probe := vmi.Spec.LivenessProbe; want && probe != nil && probe.GuestAgentPing == nil {
-		return fmt.Errorf("%s failed: %w: %w", op, ErrPauseUnsupported, opErr)
-	}
 	if isVMIPaused(vmi) == want {
+		m.unconfirmedPause = nil
 		return nil
 	}
 	return fmt.Errorf("%s failed: %w", op, opErr)
@@ -961,11 +1031,14 @@ func (m *VirtualMachineResourceManager) verifyPaused(ctx context.Context, op str
 
 // classifyNotRunning tells a stopped VM from one that is starting but has no
 // live VMI yet, e.g. while its DataVolumes are provisioned.
-func (m *VirtualMachineResourceManager) classifyNotRunning(ctx context.Context, op string, opErr error) error {
+func (m *VirtualMachineResourceManager) classifyNotRunning(ctx context.Context, op string, want bool, opErr error) error {
 	vm, err := m.virtClient.KubevirtV1().VirtualMachines(m.namespace).
 		Get(ctx, m.name, metav1.GetOptions{})
 	if err != nil {
 		return fmt.Errorf("%s failed: %w; verify state also failed: %v", op, opErr, err)
+	}
+	if want && vm.Spec.Template != nil && pauseBlockedByProbe(&vm.Spec.Template.Spec) {
+		return fmt.Errorf("%s failed: %w: %w", op, ErrPauseUnsupported, opErr)
 	}
 	powerState, err := m.getComputerSystemPowerState(vm, nil)
 	if err != nil {
@@ -976,6 +1049,11 @@ func (m *VirtualMachineResourceManager) classifyNotRunning(ctx context.Context, 
 		return &ErrRetryable{Err: opErr}
 	}
 	return fmt.Errorf("%s failed: %w: %w", op, ErrNotRunning, opErr)
+}
+
+// pauseBlockedByProbe mirrors the KubeVirt check that rejects pausing a VMI.
+func pauseBlockedByProbe(spec *kubevirtv1.VirtualMachineInstanceSpec) bool {
+	return spec.LivenessProbe != nil && spec.LivenessProbe.GuestAgentPing == nil
 }
 
 func isVMIPaused(vmi *kubevirtv1.VirtualMachineInstance) bool {

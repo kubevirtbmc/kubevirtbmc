@@ -18,6 +18,7 @@ type ComputerSystemInterface interface {
 	GetPowerState() server.ResourcePowerState
 	SetPowerState(powerState server.ResourcePowerState)
 	SetHardwareSummary(domain *kubevirtv1.DomainSpec)
+	SetPauseUnsupported(bool)
 	SetBootOverride(BootDevice, OverrideMode)
 	SetFirmwareMode(FirmwareMode)
 	ClearBootOverride()
@@ -56,7 +57,8 @@ func EFIBootToRedfishMode(efi bool) server.ComputerSystemV1220BootSourceOverride
 }
 
 type ComputerSystemAdapter struct {
-	computerSystem *server.ComputerSystemV1220ComputerSystem
+	computerSystem   *server.ComputerSystemV1220ComputerSystem
+	pauseUnsupported bool
 }
 
 // NewComputerSystem builds the Redfish ComputerSystem from the VM identity:
@@ -132,7 +134,7 @@ func (a *ComputerSystemAdapter) Id() string {
 
 func (a *ComputerSystemAdapter) Clone() ComputerSystemInterface {
 	snapshot := *a.computerSystem
-	return &ComputerSystemAdapter{computerSystem: &snapshot}
+	return &ComputerSystemAdapter{computerSystem: &snapshot, pauseUnsupported: a.pauseUnsupported}
 }
 
 func (a *ComputerSystemAdapter) OdataId() string {
@@ -161,6 +163,15 @@ func (a *ComputerSystemAdapter) GetPowerState() server.ResourcePowerState {
 
 func (a *ComputerSystemAdapter) SetPowerState(powerState server.ResourcePowerState) {
 	a.computerSystem.PowerState = powerState
+}
+
+// PauseUnsupported reports whether KubeVirt refuses to pause this VM.
+func (a *ComputerSystemAdapter) PauseUnsupported() bool {
+	return a.pauseUnsupported
+}
+
+func (a *ComputerSystemAdapter) SetPauseUnsupported(unsupported bool) {
+	a.pauseUnsupported = unsupported
 }
 
 func (a *ComputerSystemAdapter) SetHardwareSummary(domain *kubevirtv1.DomainSpec) {

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -103,18 +104,24 @@ func TestComputerSystemResetPostPauseRejected(t *testing.T) {
 }
 
 func TestComputerSystemGetAdvertisesPauseResume(t *testing.T) {
-	ctrl := gomock.NewController(t)
-	mockRM := resourcemanager.NewMockResourceManager(ctrl)
-	mockRM.EXPECT().GetComputerSystem(gomock.Any()).Return(
-		resourcemanager.NewComputerSystem("1", "default/test-vm", "", "", server.RESOURCEPOWERSTATE_ON), nil)
-	mockRM.EXPECT().GetBootFlags(gomock.Any()).Return(&resourcemanager.BootFlagsState{}, nil).AnyTimes()
-	svc := NewAPIService(testUsername, testPassword, mockRM)
+	for _, pauseUnsupported := range []bool{false, true} {
+		t.Run(fmt.Sprintf("pauseUnsupported=%t", pauseUnsupported), func(t *testing.T) {
+			ctrl := gomock.NewController(t)
+			mockRM := resourcemanager.NewMockResourceManager(ctrl)
+			system := resourcemanager.NewComputerSystem("1", "default/test-vm", "", "", server.RESOURCEPOWERSTATE_ON)
+			system.SetPauseUnsupported(pauseUnsupported)
+			mockRM.EXPECT().GetComputerSystem(gomock.Any()).Return(system, nil)
+			mockRM.EXPECT().GetBootFlags(gomock.Any()).Return(&resourcemanager.BootFlagsState{}, nil)
+			svc := NewAPIService(testUsername, testPassword, mockRM)
 
-	resp, err := svc.RedfishV1SystemsComputerSystemIdGet(context.Background(), "1")
-	require.NoError(t, err)
-	body, err := json.Marshal(resp.Body)
-	require.NoError(t, err)
-	assert.Contains(t, string(body), `"ForceRestart","Pause","Resume"]`)
+			resp, err := svc.RedfishV1SystemsComputerSystemIdGet(context.Background(), "1")
+			require.NoError(t, err)
+			body, err := json.Marshal(resp.Body)
+			require.NoError(t, err)
+			assert.Contains(t, string(body), `"Resume"`)
+			assert.Equal(t, !pauseUnsupported, strings.Contains(string(body), `"Pause"`))
+		})
+	}
 }
 
 // TestComputerSystemResetPostSupportedResetTypeError checks that a real
